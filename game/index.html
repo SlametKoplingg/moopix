@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0a1420">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>moopix — mine, forge, hold the edge</title>
+<style>
+  :root {
+    --safe-b: env(safe-area-inset-bottom, 0px);
+    --safe-t: env(safe-area-inset-top, 0px);
+    --safe-l: env(safe-area-inset-left, 0px);
+    --safe-r: env(safe-area-inset-right, 0px);
+  }
+  html {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #0a1420;
+    overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+    touch-action: none;
+  }
+  body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0a1420;
+    color: #f4e8d2;
+    font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+    overscroll-behavior: none;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #game {
+    position: fixed;
+    top: 0;
+    left: 0;
+    display: block;
+    background: #0a1420;
+    touch-action: none;
+    cursor: crosshair;
+    image-rendering: auto;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="moopix: a voxel sandbox on a floating island. Mine ores, forge gear, and reach the upside-down sky islets where gravity flips."></canvas>
+<script type="module">
+  import { Game } from './src/game.js';
+
+  const params = new URLSearchParams(location.search);
+  const canvas = document.getElementById('game');
+  const game = new Game(canvas, params);
+  window.game = game;
+
+  // A screenshot run simply waits for the scene to settle, then says so.
+  const announceShot = () => {
+    if (!params.get('shot')) return;
+    setTimeout(() => { window.__shotReady = true; }, 1400);
+  };
+  if (document.readyState === 'complete') announceShot();
+  else window.addEventListener('load', announceShot);
+</script>
+</body>
+</html>
