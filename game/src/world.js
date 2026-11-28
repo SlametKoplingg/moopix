@@ -1,432 +1,486 @@
-// world.js — the numbers everything else shares, the block table, and the one
-// world of moopix: a surface isle, caves underneath and three upside-down sky
-// islets. It also owns the slow crumble of the islet rims; anchors hold them.
+// world.js — one 3D voxel world: a floating surface isle with caves and lava,
+// a ring of upside-down sky islets above it, and the slow crumble of their rims.
 
-export const TILE = 20;
-export const VIEW_W = 1280;
-export const VIEW_H = 720;
-export const WORLD_W = 268;
-export const WORLD_H = 170;
-export const CHUNK = 16;
-export const GRAVITY = 1500;
-export const MOVE_SPEED = 210;
-export const JUMP_VELOCITY = 540;
-export const REACH = 5.4;
-export const PLAYER_W = 18;
-export const PLAYER_H = 36;
-export const START_LIVES = 3;
-export const ANCHOR_RADIUS = 6;
-export const FLIP_Y = 70; // above this row the sky's gravity takes over
+import {
+  B, BLOCKS, WX, WY, WZ, CHUNK, NX, NY, NZ, ANCHOR_RADIUS, FLIP_DOWN, FLIP_UP,
+} from './blocks.js';
 
-export const B = {
-  AIR: 0,
-  GRASS: 1,
-  DIRT: 2,
-  STONE: 3,
-  COPPER: 4,
-  IRON: 5,
-  SUNSTONE: 6,
-  GOLD: 7,
-  EMBERITE: 8,
-  CRYSTAL: 9,
-  PLANK: 10,
-  ANCHOR: 11,
-  LANTERN: 12,
-  LAVA: 13,
-};
+const CX = 72;
+const CZ = 72;
 
-// hard = seconds for a rusty pick; tier = the pickaxe tier the block demands.
-function block(name, solid, hard, tier, drop, score, colors) {
-  return { name, solid, hard, tier, drop, score, colors };
-}
-
-export const BLOCKS = {
-  [B.AIR]: block('Air', false, 0, 0, null, 0, null),
-  [B.GRASS]: block('Grass', true, 0.35, 0, 'dirt', 0, ['#4f8a43', '#5b9a4c', '#3d6d35', '#79b85f']),
-  [B.DIRT]: block('Packed Dirt', true, 0.4, 0, 'dirt', 0, ['#7d5a42', '#8b6549', '#654634', '#9a7456']),
-  [B.STONE]: block('Stone', true, 0.7, 0, 'stone', 0, ['#5c6975', '#687583', '#4a5661', '#788595']),
-  [B.COPPER]: block('Copper Vein', true, 0.95, 0, 'copper', 5, ['#8a5a3e', '#d0804f', '#6f4630', '#f0a06a']),
-  [B.IRON]: block('Iron Vein', true, 1.3, 1, 'iron', 15, ['#6b7681', '#c6d2de', '#525c66', '#eef4fa']),
-  [B.SUNSTONE]: block('Sunstone Vein', true, 1.7, 2, 'sunstone', 70, ['#7a5a3a', '#f0a742', '#5c4327', '#ffd97a']),
-  [B.GOLD]: block('Gold Vein', true, 1.7, 2, 'gold', 35, ['#77653c', '#e8bd4f', '#58492a', '#ffe28a']),
-  [B.EMBERITE]: block('Emberite Vein', true, 2.3, 3, 'emberite', 110, ['#5d2c2c', '#ff6a3d', '#3d1b1b', '#ffb066']),
-  [B.CRYSTAL]: block('Sky-Crystal', true, 2.1, 3, 'crystal', 120, ['#31576b', '#6fe8ff', '#22404f', '#c6fbff']),
-  [B.PLANK]: block('Bridge Plank', true, 0.25, 0, null, 0, ['#a97c4d', '#c99a63', '#8a623d', '#e0b57c']),
-  [B.ANCHOR]: block('Anchor Block', true, 1.8, 0, null, 0, ['#34404b', '#55656f', '#263038', '#79e6ff']),
-  [B.LANTERN]: block('Crystal Lantern', true, 0.3, 0, null, 0, ['#4b3a28', '#ffca6a', '#33281b', '#fff0b8']),
-  [B.LAVA]: block('Lava', false, 0, 0, null, 0, ['#7a1f10', '#ff7b2e', '#5c150b', '#ffd066']),
-};
-
-export const HOTBAR = [
-  { block: B.DIRT, inv: 'dirt', label: 'Packed Dirt' },
-  { block: B.STONE, inv: 'stone', label: 'Stone' },
-  { block: B.PLANK, inv: 'plank', label: 'Bridge Plank' },
-  { block: B.ANCHOR, inv: 'anchor', label: 'Anchor Block' },
-  { block: B.LANTERN, inv: 'lantern', label: 'Crystal Lantern' },
-];
-
-export const ORE_KEYS = ['copper', 'iron', 'sunstone', 'gold', 'emberite', 'crystal'];
-export const MYTHIC_KEYS = ['sunstone', 'emberite', 'crystal'];
-export const ORE_INFO = {
-  copper: { name: 'Copper', color: '#d0804f' },
-  iron: { name: 'Iron', color: '#c6d2de' },
-  sunstone: { name: 'Sunstone', color: '#f0a742' },
-  gold: { name: 'Gold', color: '#e8bd4f' },
-  emberite: { name: 'Emberite', color: '#ff6a3d' },
-  crystal: { name: 'Sky-Crystal', color: '#6fe8ff' },
-};
-
-export const PICKAXES = [
-  { name: 'Rusty Pick', tier: 0, speed: 1 },
-  { name: 'Copper Pick', tier: 1, speed: 1.45 },
-  { name: 'Iron Pick', tier: 2, speed: 1.9 },
-  { name: 'Gold Pick', tier: 3, speed: 2.5 },
-  { name: 'Starforged Pick', tier: 4, speed: 3.4 },
-];
-
-export function mulberry32(seed) {
-  let state = seed >>> 0;
-  return function next() {
-    state = (state + 0x6D2B79F5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-export function makeRng(seed) {
-  const next = mulberry32(seed);
-  return {
-    next,
-    range: (a, b) => a + next() * (b - a),
-    int: (a, b) => Math.floor(a + next() * (b - a + 1)),
-    pick: (arr) => arr[Math.floor(next() * arr.length)],
-  };
-}
-
-export function hash2(x, y, s) {
-  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(s, 2147483647);
+const hash = (x, y, z, s) => {
+  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263)
+    ^ Math.imul(z | 0, 1440662683) ^ Math.imul(s | 0, 2246822519);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return (h ^ (h >>> 16)) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+};
+
+const smooth = (t) => t * t * (3 - 2 * t);
+
+function noise3(x, y, z, s) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  const u = smooth(x - xi), v = smooth(y - yi), w = smooth(z - zi);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const n000 = hash(xi, yi, zi, s), n100 = hash(xi + 1, yi, zi, s);
+  const n010 = hash(xi, yi + 1, zi, s), n110 = hash(xi + 1, yi + 1, zi, s);
+  const n001 = hash(xi, yi, zi + 1, s), n101 = hash(xi + 1, yi, zi + 1, s);
+  const n011 = hash(xi, yi + 1, zi + 1, s), n111 = hash(xi + 1, yi + 1, zi + 1, s);
+  return lerp(
+    lerp(lerp(n000, n100, u), lerp(n010, n110, u), v),
+    lerp(lerp(n001, n101, u), lerp(n011, n111, u), v), w,
+  );
 }
 
-const tileKey = (x, y) => x + ',' + y;
+export const SKY_ISLETS = [
+  { x: 72, z: 72, y: 73, rx: 25, rz: 23, thick: 11, big: true },
+  { x: 34, z: 44, y: 80, rx: 10, rz: 8, thick: 7 },
+  { x: 112, z: 52, y: 84, rx: 12, rz: 9, thick: 8 },
+  { x: 44, z: 108, y: 79, rx: 9, rz: 10, thick: 6 },
+  { x: 108, z: 116, y: 83, rx: 13, rz: 10, thick: 8 },
+  { x: 78, z: 33, y: 89, rx: 7, rz: 6, thick: 5 },
+  { x: 122, z: 84, y: 90, rx: 6, rz: 7, thick: 4 },
+];
 
 export class World {
   constructor(seed) {
-    this.seed = seed;
-    this.rng = makeRng(seed);
-    this.tiles = new Uint8Array(WORLD_W * WORLD_H);
-    this.surface = new Int16Array(WORLD_W).fill(-1);
-    this.depth = new Int16Array(WORLD_W);
-    this.regions = [];
-    this.rim = [];
-    this.rimDirty = true;
-    this.cracks = new Map();
-    this.anchors = [];
-    this.lavaTiles = [];
+    this.seed = seed >>> 0;
+    this.vox = new Uint8Array(WX * WY * WZ);
+    this.top = new Int16Array(WX * WZ).fill(-1);
     this.dirty = new Set();
+    this.anchors = [];
+    this.cracks = new Map();
+    this.skyRim = [];
+    this.emitters = { crystals: [], falls: [] };
+    this.fallClock = 0;
+    this.crackClock = 2;
+    this.spreadClock = 3;
     this.version = 0;
-    this.addClock = 0;
-    this.spreadClock = 0;
     this.generate();
-    // The Forge sits at the heart of the home isle, never on a sky islet.
-    const homeX = 134;
-    this.forge = { x: homeX, y: this.surface[homeX] >= 0 ? this.surface[homeX] : 78 };
-    this.spawn = { x: this.forge.x * TILE - 70, y: (this.forge.y - 2) * TILE };
-    this.props = this.buildProps();
-    this.computeRim();
   }
 
-  /** Purely decorative scenery: trees, huts, cobbles, falls and vines. */
-  buildProps() {
-    const rng = makeRng((this.seed ^ 0x51ed270b) >>> 0);
-    const trees = [];
-    const huts = [];
-    const paths = [];
-    const falls = [];
-    const vines = [];
-    const homeX = this.forge.x;
-    let nextTree = 36 + rng.int(0, 5);
+  idx(x, y, z) { return (y * WZ + z) * WX + x; }
 
-    for (let x = 30; x <= 238; x++) {
-      const top = this.surface[x];
-      if (top < 0) continue;
-      // The village clearing is cobbled, with huts either side of the Forge.
-      if (x >= homeX - 24 && x <= homeX + 24) {
-        paths.push({ x, y: top });
-        continue;
-      }
-      if (x < nextTree) continue;
-      let clear = true;
-      for (let dy = 1; dy <= 7; dy++) {
-        if (this.isSolid(x, top - dy)) { clear = false; break; }
-      }
-      if (clear) {
-        const palm = x < homeX - 52 || x > homeX + 52;
-        trees.push({
-          x,
-          y: top,
-          kind: palm ? 'palm' : 'tree',
-          h: palm ? rng.int(52, 78) : rng.int(40, 62),
-          lean: palm ? rng.int(-14, 14) : 0,
-        });
-        nextTree = x + rng.int(5, 10);
-      }
-    }
-
-    for (const side of [-16, 15]) {
-      const x = homeX + side;
-      if (this.surface[x] >= 0) huts.push({ x, y: this.surface[x], w: 56, h: 42 });
-    }
-
-    const first = this.surface[30] >= 0 ? 30 : 31;
-    const last = this.surface[238] >= 0 ? 238 : 237;
-    falls.push({ x: first, y: this.surface[first] + 4, len: 190 });
-    falls.push({ x: last, y: this.surface[last] + 4, len: 190 });
-
-    for (const region of this.regions) {
-      if (region.kind !== 'sky') continue;
-      for (let i = 0; i < 3; i++) {
-        const x = rng.int(region.x0 + 1, region.x1 - 1);
-        let bottom = -1;
-        for (let y = 4; y < 70; y++) if (this.isSolid(x, y)) bottom = y;
-        if (bottom > 0) vines.push({ x, y: bottom + 1, len: rng.int(18, 40) });
-      }
-    }
-
-    return { trees, huts, paths, falls, vines };
+  get(x, y, z) {
+    if (x < 0 || y < 0 || z < 0 || x >= WX || y >= WY || z >= WZ) return 0;
+    return this.vox[(y * WZ + z) * WX + x];
   }
 
-  get(x, y) {
-    if (x < 0 || y < 0 || x >= WORLD_W || y >= WORLD_H) return B.AIR;
-    return this.tiles[y * WORLD_W + x];
+  isSolid(x, y, z) {
+    if (x < 0 || y < 0 || z < 0 || x >= WX || y >= WY || z >= WZ) return false;
+    const t = this.vox[(y * WZ + z) * WX + x];
+    return t !== 0 && BLOCKS[t].solid;
   }
 
-  set(x, y, type) {
-    if (x < 0 || y < 0 || x >= WORLD_W || y >= WORLD_H) return;
-    this.tiles[y * WORLD_W + x] = type;
+  zoneAt(x, y) {
+    if (y >= FLIP_DOWN) return y > FLIP_UP - 2 ? 'sky' : 'surface';
+    return y < 39 ? 'caves' : 'surface';
+  }
+
+  markDirty(x, y, z) {
+    const cx = (x / CHUNK) | 0, cy = (y / CHUNK) | 0, cz = (z / CHUNK) | 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const ax = cx + dx, ay = cy + dy, az = cz + dz;
+          if (ax < 0 || ay < 0 || az < 0 || ax >= NX || ay >= NY || az >= NZ) continue;
+          this.dirty.add((ay * NZ + az) * NX + ax);
+        }
+      }
+    }
+  }
+
+  set(x, y, z, type) {
+    if (x < 0 || y < 0 || z < 0 || x >= WX || y >= WY || z >= WZ) return;
+    const i = (y * WZ + z) * WX + x;
+    if (this.vox[i] === type) return;
+    this.vox[i] = type;
     this.version++;
-    const cx = Math.floor(x / CHUNK);
-    const cy = Math.floor(y / CHUNK);
-    const lx = x % CHUNK;
-    const ly = y % CHUNK;
-    this.dirty.add(cx + ',' + cy);
-    // Neighbouring chunks repaint too when the edit sits on a seam.
-    if (lx === 0) this.dirty.add((cx - 1) + ',' + cy);
-    if (lx === CHUNK - 1) this.dirty.add((cx + 1) + ',' + cy);
-    if (ly === 0) this.dirty.add(cx + ',' + (cy - 1));
-    if (ly === CHUNK - 1) this.dirty.add(cx + ',' + (cy + 1));
+    this.markDirty(x, y, z);
+    if (this.top && (x + z * WX) < this.top.length) {
+      const k = z * WX + x;
+      if (type !== 0 && y >= this.top[k]) this.top[k] = y;
+    }
   }
 
-  setRaw(x, y, type) {
-    if (x < 0 || y < 0 || x >= WORLD_W || y >= WORLD_H) return;
-    this.tiles[y * WORLD_W + x] = type;
+  setFast(x, y, z, type) {
+    if (x < 0 || y < 0 || z < 0 || x >= WX || y >= WY || z >= WZ) return;
+    this.vox[(y * WZ + z) * WX + x] = type;
   }
 
-  isSolid(x, y) {
-    return BLOCKS[this.get(x, y)].solid;
+  topAt(x, z) {
+    for (let y = WY - 1; y >= 0; y--) if (this.isSolid(x, y, z)) return y;
+    return -1;
   }
 
-  isLava(x, y) {
-    return this.get(x, y) === B.LAVA;
+  surfaceTop(x, z) {
+    if (x < 0 || z < 0 || x >= WX || z >= WZ) return -1;
+    return this.top[z * WX + x];
+  }
+
+  inside(x, y, z, r) {
+    return x >= r && z >= r && y >= r && x < WX - r && z < WZ - r && y < WY - r;
+  }
+
+  carve(x, y, z, r) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dz = -r; dz <= r; dz++) {
+          if (dx * dx + dy * dy + dz * dz > r * r + r * 0.4) continue;
+          const t = this.get(x + dx, y + dy, z + dz);
+          if (t === B.STONE || t === B.DIRT || t === B.GRASS) {
+            this.setFast(x + dx, y + dy, z + dz, B.AIR);
+          }
+        }
+      }
+    }
   }
 
   generate() {
-    const rng = this.rng;
-    const home = 134;
-    const main = { kind: 'main', x0: 30, x1: 238 };
-    this.regions = [main];
+    const s = this.seed;
+    this.carveIsle(s);
+    this.carveCaves(s);
+    this.poolLava();
+    this.vein(B.COPPER, 48, 3, 14, 1.7, s + 11);
+    this.vein(B.IRON, 34, 8, 24, 1.5, s + 23);
+    this.vein(B.SUNSTONE, 8, 6, 30, 1.2, s + 37);
+    this.buildSky(s);
+    this.veinSky(B.CRYSTAL, 30, s + 51);
+    this.plantTrees(s);
+    this.buildForge();
+    this.measureRim();
+    this.findEmitters(s);
+    this.version = 0;
+  }
 
-    // 1. The home island's shell: grass lip, a few rows of dirt, stone below.
-    for (let x = main.x0; x <= main.x1; x++) {
-      const rim = Math.min(1, Math.abs((x - home) / ((main.x1 - main.x0) / 2)));
-      const top = Math.round(
-        78 + Math.sin(x * 0.055) * 2 + Math.sin(x * 0.021 + 1.7) * 3 + rim * rim * 5 + rng.range(-0.7, 0.7),
-      );
-      const deep = Math.max(5, Math.round(Math.pow(1 - rim * rim, 0.6) * 44));
-      this.surface[x] = top;
-      this.depth[x] = deep;
-      for (let y = top; y < top + deep && y < WORLD_H; y++) {
-        const d = y - top;
-        let type = d === 0 ? B.GRASS : d < 4 ? B.DIRT : B.STONE;
-        if (d >= 4 && rng.next() < 0.045) type = B.DIRT;
-        this.tiles[y * WORLD_W + x] = type;
+  carveIsle(s) {
+    for (let x = 2; x < WX - 2; x++) {
+      for (let z = 2; z < WZ - 2; z++) {
+        const dx = x - CX, dz = z - CZ;
+        const r = Math.hypot(dx, dz);
+        const a = Math.atan2(dz, dx);
+        const edge = 33 + 4.6 * Math.sin(a * 3 + 0.7 + s * 0.0001)
+          + 3.0 * Math.sin(a * 5 - 1.2) + 2.2 * Math.cos(a * 2.1 + 0.3);
+        if (r > edge) continue;
+        const k = r / edge;
+        const hill = 2.6 * Math.sin(x * 0.17 + 1.1) + 2.1 * Math.cos(z * 0.15 - 0.4)
+          + 1.5 * Math.sin((x + z) * 0.09) + 2.4 * noise3(x * 0.05, 0, z * 0.05, s);
+        const topY = Math.round(46 + hill - k * k * 6.5);
+        const thick = Math.round(4 + 27 * Math.pow(Math.max(0, 1 - k * k), 0.7));
+        const bot = Math.max(6, topY - thick);
+        this.top[z * WX + x] = topY;
+        for (let y = topY; y >= bot; y--) {
+          const d = topY - y;
+          let t = d === 0 ? B.GRASS : d < 3 ? B.DIRT : B.STONE;
+          if (d >= 3) {
+            const n = noise3(x * 0.12, y * 0.12, z * 0.12, s + 3);
+            if (n > 0.66) t = B.DIRT;
+            else if (n < 0.30 && d > 6) t = B.STONE;
+          }
+          this.setFast(x, y, z, t);
+        }
       }
     }
+  }
 
-    // 2. Caves: small worms wandering through the stone.
-    for (let i = 0; i < 30; i++) {
-      const startX = rng.int(main.x0 + 8, main.x1 - 8);
-      const startTop = this.surface[startX];
-      let x = startX;
-      let y = startTop + rng.int(8, Math.max(9, Math.min(this.depth[startX] - 5, 40)));
-      let dir = rng.pick([-1, 1]);
-      const steps = rng.int(18, 46);
-      for (let s = 0; s < steps; s++) {
-        this.carve(x, y, rng.next() < 0.25 ? 2 : 1);
-        x += rng.int(-1, 1) + (rng.next() < 0.4 ? dir : 0);
-        y += rng.int(-1, 1);
-        if (rng.next() < 0.09) dir *= -1;
-        const col = Math.max(0, Math.min(WORLD_W - 1, x));
-        const topHere = this.surface[col] >= 0 ? this.surface[col] : startTop;
-        if (y < topHere + 5) y = topHere + 5;
-        if (y > Math.min(WORLD_H - 4, topHere + 45)) y = topHere + 45;
-        if (x < main.x0 + 3 || x > main.x1 - 3) break;
-      }
-    }
-
-    // 3. Lava pools on the cave floors.
-    for (let x = main.x0 + 4; x < main.x1 - 4; x += 3) {
-      const top = this.surface[x];
+  carveCaves(s) {
+    let x = CX, y = 34, z = CZ;
+    for (let w = 0; w < 44; w++) {
+      x = 20 + Math.floor(hash(w, 7, 3, s) * (WX - 40));
+      z = 20 + Math.floor(hash(w, 11, 5, s) * (WZ - 40));
+      const top = this.top[z * WX + x];
       if (top < 0) continue;
-      const floorLimit = Math.min(WORLD_H - 2, top + this.depth[x]);
-      for (let y = top + 30; y < floorLimit; y++) {
-        if (this.get(x, y) !== B.AIR) continue;
-        let floor = y;
-        while (floor < WORLD_H - 1 && this.get(x, floor) === B.AIR) floor++;
-        if (floor > y + 1 && floor < top + 44) {
-          this.tiles[floor * WORLD_W + x] = B.LAVA;
-          this.lavaTiles.push([x, floor]);
+      y = Math.max(14, top - 6 - Math.floor(hash(w, 3, 9, s) * 20));
+      let ax = x, ay = y, az = z;
+      let dx = hash(w, 1, 1, s) * 2 - 1;
+      let dy = (hash(w, 2, 2, s) - 0.55) * 0.8;
+      let dz = hash(w, 3, 3, s) * 2 - 1;
+      const steps = 26 + Math.floor(hash(w, 4, 4, s) * 40);
+      for (let i = 0; i < steps; i++) {
+        const r = 1 + (hash(w, i, 6, s) > 0.7 ? 1 : 0) + (hash(w, i, 8, s) > 0.9 ? 1 : 0);
+        this.carve(ax | 0, ay | 0, az | 0, r);
+        dx += (hash(w, i, 12, s) - 0.5) * 0.5;
+        dy += (hash(w, i, 13, s) - 0.5) * 0.4;
+        dz += (hash(w, i, 14, s) - 0.5) * 0.5;
+        dx = Math.max(-1, Math.min(1, dx));
+        dz = Math.max(-1, Math.min(1, dz));
+        ay = Math.max(12, Math.min(42, ay + dy));
+        ax = Math.max(8, Math.min(WX - 8, ax + dx * 1.4));
+        az = Math.max(8, Math.min(WZ - 8, az + dz * 1.4));
+      }
+    }
+  }
+
+  poolLava() {
+    for (let x = 8; x < WX - 8; x += 2) {
+      for (let z = 8; z < WZ - 8; z += 2) {
+        for (let y = 16; y < 30; y++) {
+          if (this.get(x, y, z) !== B.AIR) continue;
+          if (!this.isSolid(x, y - 1, z)) continue;
+          if (this.get(x, y + 1, z) !== B.AIR) continue;
+          this.setFast(x, y, z, B.LAVA);
           break;
         }
       }
     }
+  }
 
-    // 4. Ore veins, each with its own depth band.
-    this.vein(B.COPPER, 46, 2, 15, 1.6);
-    this.vein(B.IRON, 32, 9, 27, 1.4);
-    this.vein(B.SUNSTONE, 7, 5, 34, 1.1);
-    this.vein(B.GOLD, 30, 22, 42, 1.4);
-    this.vein(B.EMBERITE, 13, 34, 47, 1.15);
-
-    // 5. Three upside-down sky islets. Grass on the underside, stone above,
-    //    and Sky-Crystal only up here.
-    const islets = [
-      { cx: 52, u: 48, rx: 14, thick: 9, crystal: 7 },
-      { cx: 210, u: 42, rx: 15, thick: 10, crystal: 9 },
-      { cx: 134, u: 28, rx: 10, thick: 7, crystal: 5 },
-    ];
-    for (const islet of islets) {
-      const region = { kind: 'sky', x0: islet.cx - islet.rx, x1: islet.cx + islet.rx };
-      this.regions.push(region);
-      for (let x = islet.cx - islet.rx; x <= islet.cx + islet.rx; x++) {
-        const n = (x - islet.cx) / islet.rx;
-        if (Math.abs(n) > 1) continue;
-        const half = Math.floor(Math.sqrt(1 - n * n) * islet.thick);
-        if (half < 1) continue;
-        const under = islet.u + Math.round(Math.abs(n) * 3);
-        for (let y = under - half; y <= under; y++) {
-          const above = under - y;
-          let type = above === 0 ? B.GRASS : above < 3 ? B.DIRT : B.STONE;
-          if (above >= 3 && rng.next() < 0.06) type = B.DIRT;
-          this.tiles[y * WORLD_W + x] = type;
+  vein(type, count, minD, maxD, radius, s) {
+    for (let i = 0; i < count; i++) {
+      const x = 18 + Math.floor(hash(i, 21, 1, s) * (WX - 36));
+      const z = 18 + Math.floor(hash(i, 22, 2, s) * (WZ - 36));
+      const top = this.top[z * WX + x];
+      if (top < 0) continue;
+      const depth = minD + Math.floor(hash(i, 23, 3, s) * (maxD - minD));
+      const y = top - depth;
+      if (this.get(x, y, z) !== B.STONE) continue;
+      const r = radius + hash(i, 24, 4, s) * 0.8;
+      for (let dx = -3; dx <= 3; dx++) {
+        for (let dy = -3; dy <= 3; dy++) {
+          for (let dz = -3; dz <= 3; dz++) {
+            if (dx * dx + dy * dy + dz * dz > r * r) continue;
+            if (this.get(x + dx, y + dy, z + dz) !== B.STONE) continue;
+            if (hash(x + dx, y + dy, z + dz, s) > 0.86) continue;
+            this.setFast(x + dx, y + dy, z + dz, type);
+          }
         }
       }
-      const spots = [];
-      for (let x = region.x0 + 2; x <= region.x1 - 2; x++) {
-        for (let y = islet.u - islet.thick; y < islet.u; y++) {
-          if (this.get(x, y) === B.STONE) spots.push([x, y]);
+    }
+  }
+
+  buildSky(s) {
+    for (let n = 0; n < SKY_ISLETS.length; n++) {
+      const isle = SKY_ISLETS[n];
+      for (let x = isle.x - isle.rx; x <= isle.x + isle.rx; x++) {
+        for (let z = isle.z - isle.rz; z <= isle.z + isle.rz; z++) {
+          if (x < 2 || z < 2 || x >= WX - 2 || z >= WZ - 2) continue;
+          const nx = (x - isle.x) / isle.rx;
+          const nz = (z - isle.z) / isle.rz;
+          const rr = nx * nx + nz * nz;
+          if (rr > 1) continue;
+          const wobble = 1 + 0.18 * Math.sin(Math.atan2(nz, nx) * 4 + n) + 0.12 * noise3(x * 0.2, n, z * 0.2, s);
+          const depth = Math.round(isle.thick * Math.pow(1 - rr, 0.55) * wobble);
+          if (depth < 1) continue;
+          const under = isle.y + Math.round((1 - Math.sqrt(1 - rr)) * 2.5);
+          for (let y = under; y < under + depth && y < WY - 1; y++) {
+            const above = y - under;
+            let t = above === 0 ? B.GRASS : above < 2 ? B.DIRT : B.STONE;
+            if (above >= 3) {
+              const v = noise3(x * 0.25, y * 0.25, z * 0.25, s + n);
+              if (v > 0.72) t = B.DIRT;
+            }
+            this.setFast(x, y, z, t);
+          }
         }
       }
-      for (let c = 0; c < islet.crystal && spots.length; c++) {
-        const [ox, oy] = spots[rng.int(0, spots.length - 1)];
-        for (let dx = -1; dx <= 1; dx++) {
-          for (let dy = -1; dy <= 1; dy++) {
-            if (rng.next() < 0.6 && this.get(ox + dx, oy + dy) === B.STONE) {
-              this.setRaw(ox + dx, oy + dy, B.CRYSTAL);
+    }
+  }
+
+  veinSky(type, count, s) {
+    for (let i = 0; i < count; i++) {
+      const isle = SKY_ISLETS[Math.floor(hash(i, 31, 5, s) * SKY_ISLETS.length)];
+      const a = hash(i, 32, 6, s) * Math.PI * 2;
+      const rr = 0.45 + hash(i, 33, 7, s) * 0.55;
+      const x = Math.round(isle.x + Math.cos(a) * isle.rx * rr);
+      const z = Math.round(isle.z + Math.sin(a) * isle.rz * rr);
+      let under = -1;
+      for (let y = isle.y + 2; y < isle.y + isle.thick + 4; y++) {
+        if (this.isSolid(x, y, z)) { under = y; break; }
+      }
+      if (under < 0) continue;
+      const size = hash(i, 34, 8, s) > 0.6 ? 2 : 1;
+      for (let dx = -size; dx <= size; dx++) {
+        for (let dz = -size; dz <= size; dz++) {
+          for (let dy = 0; dy <= size; dy++) {
+            if (dx * dx + dz * dz > size * size) continue;
+            if (this.isSolid(x + dx, under + dy, z + dz)) {
+              this.setFast(x + dx, under + dy, z + dz, type);
+            }
+          }
+        }
+      }
+      // Glowing shard hanging under the islet.
+      if (hash(i, 35, 9, s) > 0.35) {
+        this.setFast(x, under - 1, z, type);
+        if (size === 2) this.setFast(x, under - 2, z, type);
+      }
+    }
+  }
+
+  plantTrees(s) {
+    for (let i = 0; i < 90; i++) {
+      const x = 20 + Math.floor(hash(i, 41, 1, s) * (WX - 40));
+      const z = 20 + Math.floor(hash(i, 42, 2, s) * (WZ - 40));
+      if (Math.hypot(x - CX, z - CZ) < 16) continue;
+      if (this.top[z * WX + x] < 0) continue;
+      const y = this.top[z * WX + x] + 1;
+      if (this.get(x, y, z) !== B.AIR) continue;
+      let clearOk = true;
+      for (let dx = -2; dx <= 2 && clearOk; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          if (this.isSolid(x + dx, y + 2, z + dz)) { clearOk = false; break; }
+        }
+      }
+      if (!clearOk) continue;
+      if (this.isSolid(x, y - 1, z) && this.get(x, y - 1, z) !== B.GRASS) continue;
+      const h = 4 + Math.floor(hash(i, 43, 3, s) * 3);
+      for (let k = 0; k < h; k++) this.setFast(x, y + k, z, B.WOOD);
+      const ly = y + h;
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -1; dy <= 2; dy++) {
+          for (let dz = -2; dz <= 2; dz++) {
+            const d = dx * dx + dz * dz + dy * dy * 1.2;
+            if (d > 6.2) continue;
+            if (this.get(x + dx, ly + dy, z + dz) === B.AIR) {
+              this.setFast(x + dx, ly + dy, z + dz, B.LEAVES);
             }
           }
         }
       }
     }
-    this.version = 0;
-  }
-
-  carve(cx, cy, r) {
-    for (let dx = -r; dx <= r; dx++) {
-      for (let dy = -r; dy <= r; dy++) {
-        if (dx * dx + dy * dy > r * r + r) continue;
-        const type = this.get(cx + dx, cy + dy);
-        if (type === B.STONE || type === B.DIRT) this.setRaw(cx + dx, cy + dy, B.AIR);
-      }
-    }
-  }
-
-  vein(type, count, minDepth, maxDepth, radius) {
-    const rng = this.rng;
-    for (let i = 0; i < count; i++) {
-      const x = rng.int(34, 234);
-      const top = this.surface[x];
-      if (top < 0) continue;
-      const y = top + rng.int(minDepth, Math.min(maxDepth, this.depth[x] - 2));
-      if (this.get(x, y) !== B.STONE) continue;
-      const r = Math.max(1, Math.round(radius + rng.range(-0.4, 0.6)));
-      for (let dx = -r; dx <= r; dx++) {
-        for (let dy = -r; dy <= r; dy++) {
-          if (dx * dx + dy * dy > r * r + 0.5) continue;
-          if (this.get(x + dx, y + dy) === B.STONE && rng.next() < 0.8) {
-            this.setRaw(x + dx, y + dy, type);
+    // Hanging trees under the upward sky islets.
+    for (const isle of SKY_ISLETS) {
+      const count = isle.big ? 10 : 3;
+      for (let i = 0; i < count; i++) {
+        const a = hash(i, isle.x, isle.z, s) * 6.283;
+        const rr = 0.35 + hash(i, isle.x + 1, isle.z, s) * 0.45;
+        const x = Math.round(isle.x + Math.cos(a) * isle.rx * rr);
+        const z = Math.round(isle.z + Math.sin(a) * isle.rz * rr);
+        let under = -1;
+        for (let y = isle.y + 4; y >= isle.y - 4; y--) {
+          if (this.isSolid(x, y, z)) { under = y; break; }
+        }
+        if (under < 0) continue;
+        const h = 3 + Math.floor(hash(i, 51, 5, s) * 3);
+        for (let k = 1; k <= h; k++) {
+          if (this.get(x, under - k, z) === B.AIR) this.setFast(x, under - k, z, B.WOOD);
+        }
+        const ly = under - h;
+        for (let dx = -2; dx <= 2; dx++) {
+          for (let dy = -2; dy <= 1; dy++) {
+            for (let dz = -2; dz <= 2; dz++) {
+              if (dx * dx + dz * dz + dy * dy * 1.2 > 6.0) continue;
+              if (this.get(x + dx, ly + dy, z + dz) === B.AIR) {
+                this.setFast(x + dx, ly + dy, z + dz, B.LEAVES);
+              }
+            }
           }
         }
       }
     }
   }
 
-  zoneAt(px, py) {
-    const ty = Math.floor(py / TILE);
-    if (ty < FLIP_Y - 6) return 'sky';
-    const tx = Math.max(0, Math.min(WORLD_W - 1, Math.floor(px / TILE)));
-    const top = this.surface[tx];
-    if (ty > 82) return 'caves';
-    if (top >= 0 && ty > top + 6) return 'caves';
-    return 'surface';
-  }
-
-  /** Rebuild the list of edge tiles of every island: these are what crumbles. */
-  computeRim() {
-    const rim = [];
-    const seen = new Set();
-    for (const region of this.regions) {
-      for (let y = 2; y < WORLD_H - 2; y++) {
-        let left = -1;
-        let right = -1;
-        for (let x = region.x0; x <= region.x1; x++) {
-          if (!this.isSolid(x, y)) continue;
-          if (left < 0) left = x;
-          right = x;
+  buildForge() {
+    const R = 9;
+    // The plaza is a plateau on the island's high point, never a pit.
+    let y = 0;
+    for (let dx = -R - 1; dx <= R + 1; dx++) {
+      for (let dz = -R - 1; dz <= R + 1; dz++) {
+        const t = this.surfaceTop(CX + dx, CZ + dz);
+        if (t > y) y = t;
+      }
+    }
+    this.plazaY = y;
+    for (let dx = -R; dx <= R; dx++) {
+      for (let dz = -R; dz <= R; dz++) {
+        const rr = dx * dx + dz * dz;
+        if (rr > R * R) continue;
+        const x = CX + dx, z = CZ + dz;
+        for (let yy = y + 1; yy <= y + 9; yy++) {
+          if (yy < WY) this.setFast(x, yy, z, B.AIR);
         }
-        if (left < 0) continue;
-        const edges = [[left, 0], [left, 1], [right, 0], [right, -1]];
-        for (const [x, offset] of edges) {
-          if (x < region.x0 || x > region.x1 || !this.isSolid(x, y)) continue;
-          const k = tileKey(x, y);
-          if (seen.has(k)) continue;
-          seen.add(k);
-          rim.push({ x, y, kind: region.kind });
+        const edge = rr > (R - 1) * (R - 1);
+        this.setFast(x, y, z, edge ? B.GRASS : B.COBBLE);
+        for (let yy = y - 1; yy >= y - 4; yy--) {
+          if (!this.isSolid(x, yy, z)) this.setFast(x, yy, z, yy === y - 1 ? B.DIRT : B.STONE);
         }
       }
     }
-    this.rim = rim;
-    this.rimDirty = false;
+    this.forge = { x: CX, y: y + 1, z: CZ };
+    this.setFast(CX, y + 1, CZ, B.FORGE);
+    this.setFast(CX, y + 2, CZ, B.ANCHOR);
+    // Four pillars and a plank roof make the forge a landmark.
+    for (const [px, pz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) {
+      for (let k = 1; k <= 5; k++) this.setFast(CX + px, y + k, CZ + pz, B.COBBLE);
+      this.setFast(CX + px, y + 6, CZ + pz, B.LANTERN);
+      for (let k = 1; k <= 3; k++) this.setFast(CX + px + (px > 0 ? -1 : 1), y + k, CZ + pz, B.AIR);
+    }
+    for (let dx = -5; dx <= 5; dx++) {
+      for (let dz = -5; dz <= 5; dz++) {
+        if (Math.abs(dx) === 5 && Math.abs(dz) === 5) continue;
+        this.setFast(CX + dx, y + 7, CZ + dz, B.PLANK);
+      }
+    }
+    this.spawn = { x: CX + 0.5, y: y + 2.4, z: CZ + 7.5 };
   }
 
-  isAnchored(x, y) {
+  measureRim() {
+    const rim = [];
+    for (let i = 0; i < SKY_ISLETS.length; i++) {
+      const isle = SKY_ISLETS[i];
+      for (let y = isle.y - 2; y <= isle.y + isle.thick + 2; y++) {
+        for (let x = isle.x - isle.rx - 1; x <= isle.x + isle.rx + 1; x++) {
+          for (let z = isle.z - isle.rz - 1; z <= isle.z + isle.rz + 1; z++) {
+            if (!this.isSolid(x, y, z)) continue;
+            let edge = false;
+            for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+              if (!this.isSolid(x + dx, y, z + dz)) { edge = true; break; }
+            }
+            if (!edge) continue;
+            if (!this.isSolid(x, y + 1, z)) edge = true;
+            if (edge) rim.push({ x, y, z, isle: i });
+          }
+        }
+      }
+    }
+    this.skyRim = rim;
+  }
+
+  findEmitters(s) {
+    const cr = [];
+    for (const isle of SKY_ISLETS) {
+      const n = isle.big ? 9 : 3;
+      for (let i = 0; i < n; i++) {
+        const a = hash(i, isle.x, isle.z, s + 5) * 6.283;
+        const rr = 0.3 + hash(i, isle.x + 3, isle.z, s) * 0.6;
+        const x = Math.round(isle.x + Math.cos(a) * isle.rx * rr);
+        const z = Math.round(isle.z + Math.sin(a) * isle.rz * rr);
+        for (let y = isle.y + 2; y >= isle.y - 5; y--) {
+          if (this.isSolid(x, y, z)) { cr.push({ x: x + 0.5, y: y - 0.2, z: z + 0.5 }); break; }
+        }
+      }
+    }
+    for (let x = 6; x < WX - 6; x += 7) {
+      for (let z = 6; z < WZ - 6; z += 7) {
+        if (!this.isSolid(x, this.topAt(x, z), z)) continue;
+        const y = this.topAt(x, z);
+        if (y > 40 && y < 52) {
+          let edge = false;
+          for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2]]) {
+            if (!this.isSolid(x + dx, y - 5, z + dz)) edge = true;
+          }
+          if (edge && this.emitters.falls.length < 4) {
+            this.emitters.falls.push({ x: x + 0.5, y: y + 0.2, z: z + 0.5 });
+          }
+        }
+      }
+    }
+    this.emitters.crystals = cr;
+  }
+
+  isAnchored(x, y, z) {
     for (const a of this.anchors) {
-      const dx = a.x - x;
-      const dy = a.y - y;
-      if (dx * dx + dy * dy <= ANCHOR_RADIUS * ANCHOR_RADIUS) return true;
+      const dx = a.x - x, dy = a.y - y, dz = a.z - z;
+      if (dx * dx + dy * dy + dz * dz <= ANCHOR_RADIUS * ANCHOR_RADIUS) return true;
     }
     return false;
   }
 
-  addAnchor(x, y) {
-    if (!this.anchors.some((a) => a.x === x && a.y === y)) this.anchors.push({ x, y });
+  addAnchor(x, y, z) {
+    if (!this.anchors.some((a) => a.x === x && a.y === y && a.z === z)) this.anchors.push({ x, y, z });
     let healed = 0;
-    for (const [k, crack] of this.cracks) {
-      const dx = crack.x - x;
-      const dy = crack.y - y;
-      if (dx * dx + dy * dy <= ANCHOR_RADIUS * ANCHOR_RADIUS) {
+    for (const [k, c] of this.cracks) {
+      const dx = c.x - x, dy = c.y - y, dz = c.z - z;
+      if (dx * dx + dy * dy + dz * dz <= ANCHOR_RADIUS * ANCHOR_RADIUS) {
         this.cracks.delete(k);
         healed++;
       }
@@ -434,67 +488,43 @@ export class World {
     return healed;
   }
 
-  removeAnchor(x, y) {
-    this.anchors = this.anchors.filter((a) => a.x !== x || a.y !== y);
-  }
-
-  nearestCrack(px, py) {
-    let best = Infinity;
-    for (const crack of this.cracks.values()) {
-      const dx = crack.x * TILE + TILE / 2 - px;
-      const dy = crack.y * TILE + TILE / 2 - py;
-      best = Math.min(best, Math.hypot(dx, dy));
-    }
-    return best;
-  }
-
-  /** Advance the crumble; returns crack/fall events so the game can animate them. */
-  updateCrumble(dt, px, py) {
+  updateCrumble(dt, px, py, pz) {
     const events = [];
-    this.addClock += dt;
-    this.spreadClock += dt;
-    if (this.rimDirty) this.computeRim();
-
-    // Every couple of seconds a fresh edge block starts to crack.
-    if (this.addClock >= 2.0) {
-      this.addClock -= 2.0;
-      if (this.rimDirty) this.computeRim();
-      const candidates = [];
-      for (const tile of this.rim) {
-        if (this.cracks.has(tileKey(tile.x, tile.y))) continue;
-        const type = this.get(tile.x, tile.y);
-        if (!this.isSolid(tile.x, tile.y)) continue;
-        if (this.isAnchored(tile.x, tile.y)) continue;
-        if (type === B.PLANK || type === B.ANCHOR || type === B.LANTERN) continue;
-        const d = Math.hypot(tile.x * TILE - px, tile.y * TILE - py);
-        if (d > 800) continue;
-        candidates.push({ tile, d: d * (tile.kind === 'sky' ? 0.55 : 1) });
+    this.crackClock -= dt;
+    this.spreadClock -= dt;
+    if (this.crackClock <= 0) {
+      this.crackClock = 2.2;
+      const cands = [];
+      for (const t of this.skyRim) {
+        const key = t.x + ',' + t.y + ',' + t.z;
+        if (this.cracks.has(key)) continue;
+        if (!this.isSolid(t.x, t.y, t.z)) continue;
+        if (this.isAnchored(t.x, t.y, t.z)) continue;
+        const d = (t.x - px) ** 2 + (t.y - py) ** 2 + (t.z - pz) ** 2;
+        if (d > 2600) continue;
+        cands.push(t);
       }
-      candidates.sort((a, b) => a.d - b.d);
-      for (let i = 0, added = 0; i < 2 && candidates.length > 0 && added < 2; i++) {
-        const pick = candidates.splice(Math.floor(this.rng.next() * Math.min(6, candidates.length)), 1)[0];
-        if (!pick) break;
-        const t = pick.tile;
-        this.cracks.set(tileKey(t.x, t.y), { x: t.x, y: t.y, level: 1, kind: t.kind });
-        events.push({ kind: 'crack', x: t.x, y: t.y });
-        added++;
+      for (let i = 0; i < 2 && cands.length; i++) {
+        const pick = cands[(Math.random() * cands.length) | 0];
+        this.cracks.set(pick.x + ',' + pick.y + ',' + pick.z, {
+          x: pick.x, y: pick.y, z: pick.z, level: 1,
+        });
+        events.push({ kind: 'crack', x: pick.x, y: pick.y, z: pick.z });
       }
     }
-
-    // Cracks deepen, then the block lets go.
-    if (this.spreadClock >= 2.6) {
-      this.spreadClock -= 2.6;
-      for (const [k, crack] of this.cracks) {
-        if (!this.isSolid(crack.x, crack.y) || this.isAnchored(crack.x, crack.y)) {
+    if (this.spreadClock <= 0) {
+      this.spreadClock = 2.8;
+      for (const [k, c] of this.cracks) {
+        if (!this.isSolid(c.x, c.y, c.z) || this.isAnchored(c.x, c.y, c.z)) {
           this.cracks.delete(k);
           continue;
         }
-        crack.level++;
-        if (crack.level >= 3) {
-          const type = this.get(crack.x, crack.y);
+        c.level++;
+        if (c.level >= 3) {
+          const type = this.get(c.x, c.y, c.z);
           this.cracks.delete(k);
-          this.set(crack.x, crack.y, B.AIR);
-          events.push({ kind: 'fall', x: crack.x, y: crack.y, type, sky: crack.kind === 'sky' });
+          this.set(c.x, c.y, c.z, B.AIR);
+          events.push({ kind: 'fall', x: c.x, y: c.y, z: c.z, type });
         }
       }
     }
