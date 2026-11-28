@@ -202,6 +202,7 @@ export class Game {
 
   restart() {
     const seed = this.seed + 7;
+    this.seed = seed;
     this.world = new World(seed);
     this.renderer.buildAll(this.world);
     this.player = new Player(this.world.spawn.x, this.world.spawn.y, this.world.spawn.z);
