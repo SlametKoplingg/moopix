@@ -1,533 +1,663 @@
-// world.js — one 3D voxel world: a floating surface isle with caves and lava,
-// a ring of upside-down sky islets above it, and the slow crumble of their rims.
+// world.js - the one 144 x 96 x 144 world, generated from a seed.
+//
+// Three layers share the same voxel grid:
+//   surface  y 30..62   plains, hills, snow mountains, trees, boulders
+//   caves    y  0..34   noise-carved tunnels and caverns, lava at the bottom
+//   sky      y 66..96   upside-down islands, reversed gravity, sky-crystal
+//
+// The grid is a flat Uint8Array of block ids; y is the slow axis so a column
+// walk stays cache friendly.
 
-import {
-  B, BLOCKS, WX, WY, WZ, CHUNK, NX, NY, NZ, ANCHOR_RADIUS, FLIP_DOWN, FLIP_UP,
-} from './blocks.js';
+import { B } from './blocks.js';
 
-const CX = 72;
-const CZ = 72;
+export const WX = 144;
+export const WY = 96;
+export const WZ = 144;
+export const CHUNK = 16;
+export const CHUNKS_X = WX / CHUNK;
+export const CHUNKS_Z = WZ / CHUNK;
+/** Above this y the world's gravity is reversed. */
+export const SKY_LINE = 66;
+export const SPAWN_X = 72;
+export const SPAWN_Z = 72;
+export const SPAWN_Y = 41;
 
-const hash = (x, y, z, s) => {
-  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263)
-    ^ Math.imul(z | 0, 1440662683) ^ Math.imul(s | 0, 2246822519);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-};
+const AIR = B.AIR;
+const LAYER = WX * WZ;
+const idx = (x, y, z) => y * LAYER + z * WX + x;
+
+// ---------------------------------------------------------------- noise
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hash2i(x, y, seed) {
+  let h = Math.imul(x | 0, 0x27d4eb2d) ^ Math.imul(y | 0, 0x165667b1) ^ seed;
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+function hash3i(x, y, z, seed) {
+  let h = Math.imul(x | 0, 0x27d4eb2d) ^ Math.imul(y | 0, 0x9e3779b1) ^ Math.imul(z | 0, 0x165667b1) ^ seed;
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
 
 const smooth = (t) => t * t * (3 - 2 * t);
 
-function noise3(x, y, z, s) {
-  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
-  const u = smooth(x - xi), v = smooth(y - yi), w = smooth(z - zi);
-  const lerp = (a, b, t) => a + (b - a) * t;
-  const n000 = hash(xi, yi, zi, s), n100 = hash(xi + 1, yi, zi, s);
-  const n010 = hash(xi, yi + 1, zi, s), n110 = hash(xi + 1, yi + 1, zi, s);
-  const n001 = hash(xi, yi, zi + 1, s), n101 = hash(xi + 1, yi, zi + 1, s);
-  const n011 = hash(xi, yi + 1, zi + 1, s), n111 = hash(xi + 1, yi + 1, zi + 1, s);
-  return lerp(
-    lerp(lerp(n000, n100, u), lerp(n010, n110, u), v),
-    lerp(lerp(n001, n101, u), lerp(n011, n111, u), v), w,
-  );
+function noise2(x, y, seed) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const u = smooth(x - xi);
+  const v = smooth(y - yi);
+  const a = hash2i(xi, yi, seed);
+  const b = hash2i(xi + 1, yi, seed);
+  const c = hash2i(xi, yi + 1, seed);
+  const d = hash2i(xi + 1, yi + 1, seed);
+  return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
 }
 
-export const SKY_ISLETS = [
-  { x: 72, z: 72, y: 73, rx: 25, rz: 23, thick: 11, big: true },
-  { x: 34, z: 44, y: 80, rx: 10, rz: 8, thick: 7 },
-  { x: 112, z: 52, y: 84, rx: 12, rz: 9, thick: 8 },
-  { x: 44, z: 108, y: 79, rx: 9, rz: 10, thick: 6 },
-  { x: 108, z: 116, y: 83, rx: 13, rz: 10, thick: 8 },
-  { x: 78, z: 33, y: 89, rx: 7, rz: 6, thick: 5 },
-  { x: 122, z: 84, y: 90, rx: 6, rz: 7, thick: 4 },
-];
+function noise3(x, y, z, seed) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const zi = Math.floor(z);
+  const u = smooth(x - xi);
+  const v = smooth(y - yi);
+  const w = smooth(z - zi);
+  const x1 = xi + 1;
+  const y1 = yi + 1;
+  const z1 = zi + 1;
+  const c000 = hash3i(xi, yi, zi, seed);
+  const c100 = hash3i(x1, yi, zi, seed);
+  const c010 = hash3i(xi, y1, zi, seed);
+  const c110 = hash3i(x1, y1, zi, seed);
+  const c001 = hash3i(xi, yi, z1, seed);
+  const c101 = hash3i(x1, yi, z1, seed);
+  const c011 = hash3i(xi, y1, z1, seed);
+  const c111 = hash3i(x1, y1, z1, seed);
+  const x00 = c000 + (c100 - c000) * u;
+  const x10 = c010 + (c110 - c010) * u;
+  const x01 = c001 + (c101 - c001) * u;
+  const x11 = c011 + (c111 - c011) * u;
+  const y0 = x00 + (x10 - x00) * v;
+  const y1v = x01 + (x11 - x01) * v;
+  return y0 + (y1v - y0) * w;
+}
+
+function fbm2(x, y, oct, seed) {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  for (let i = 0; i < oct; i++) {
+    sum += noise2(x, y, seed + i * 7919) * amp;
+    norm += amp;
+    amp *= 0.5;
+    x *= 2.03;
+    y *= 2.03;
+  }
+  return sum / norm;
+}
+
+function fbm3(x, y, z, oct, seed) {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  for (let i = 0; i < oct; i++) {
+    sum += noise3(x, y, z, seed + i * 6151) * amp;
+    norm += amp;
+    amp *= 0.5;
+    x *= 2.02;
+    y *= 2.02;
+    z *= 2.02;
+  }
+  return sum / norm;
+}
+
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+// ---------------------------------------------------------------- the world
 
 export class World {
-  constructor(seed) {
-    this.seed = seed >>> 0;
-    this.vox = new Uint8Array(WX * WY * WZ);
-    this.top = new Int16Array(WX * WZ).fill(-1);
+  constructor(seed = 20261129) {
+    this.seed = seed | 0;
+    this.data = new Uint8Array(WX * WY * WZ);
+    this.heights = new Int16Array(WX * WZ);
     this.dirty = new Set();
-    this.anchors = [];
-    this.cracks = new Map();
-    this.skyRim = [];
-    this.emitters = { crystals: [], falls: [] };
-    this.fallClock = 0;
-    this.crackClock = 2;
-    this.spreadClock = 3;
-    this.version = 0;
-    this.generate();
+    this.islands = [];
+    this.rng = mulberry32(this.seed);
+    this.spawn = { x: SPAWN_X + 0.5, y: SPAWN_Y, z: SPAWN_Z + 4.5 };
+    this.forgePos = { x: 72, y: 41, z: 55 };
   }
-
-  idx(x, y, z) { return (y * WZ + z) * WX + x; }
 
   get(x, y, z) {
-    if (x < 0 || y < 0 || z < 0 || x >= WX || y >= WY || z >= WZ) return 0;
-    return this.vox[(y * WZ + z) * WX + x];
+    if (y < 0) return B.BEDROCK;
+    if (y >= WY) return AIR;
+    if (x < 0 || x >= WX || z < 0 || z >= WZ) return AIR;
+    return this.data[y * LAYER + z * WX + x];
   }
 
-  isSolid(x, y, z) {
-    if (x < 0 || y < 0 || z < 0 || x >= WX || y >= WY || z >= WZ) return false;
-    const t = this.vox[(y * WZ + z) * WX + x];
-    return t !== 0 && BLOCKS[t].solid;
+  getUnchecked(x, y, z) {
+    return this.data[y * LAYER + z * WX + x];
   }
 
-  zoneAt(x, y) {
-    if (y >= FLIP_DOWN) return y > FLIP_UP - 2 ? 'sky' : 'surface';
-    return y < 39 ? 'caves' : 'surface';
+  /** Sets a block and flags the affected chunk columns for remeshing. */
+  set(x, y, z, id, markDirty = true) {
+    if (x < 0 || x >= WX || y < 0 || y >= WY || z < 0 || z >= WZ) return false;
+    const i = y * LAYER + z * WX + x;
+    if (this.data[i] === id) return false;
+    this.data[i] = id;
+    if (markDirty) {
+      const cx = x >> 4;
+      const cz = z >> 4;
+      this.dirty.add(cz * CHUNKS_X + cx);
+      const lx = x & 15;
+      const lz = z & 15;
+      if (lx === 0 && cx > 0) this.dirty.add(cz * CHUNKS_X + cx - 1);
+      if (lx === 15 && cx < CHUNKS_X - 1) this.dirty.add(cz * CHUNKS_X + cx + 1);
+      if (lz === 0 && cz > 0) this.dirty.add((cz - 1) * CHUNKS_X + cx);
+      if (lz === 15 && cz < CHUNKS_Z - 1) this.dirty.add((cz + 1) * CHUNKS_X + cx);
+    }
+    return true;
   }
 
-  markDirty(x, y, z) {
-    const cx = (x / CHUNK) | 0, cy = (y / CHUNK) | 0, cz = (z / CHUNK) | 0;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          const ax = cx + dx, ay = cy + dy, az = cz + dz;
-          if (ax < 0 || ay < 0 || az < 0 || ax >= NX || ay >= NY || az >= NZ) continue;
-          this.dirty.add((ay * NZ + az) * NX + ax);
-        }
+  markAllDirty() {
+    for (let i = 0; i < CHUNKS_X * CHUNKS_Z; i++) this.dirty.add(i);
+  }
+
+  /** The cached terrain height of a column. */
+  heightAt(x, z) {
+    const xi = clamp(x | 0, 0, WX - 1);
+    const zi = clamp(z | 0, 0, WZ - 1);
+    return this.heights[zi * WX + xi];
+  }
+
+  /** The y of the highest solid block in a column (or 0). */
+  surfaceY(x, z) {
+    const xi = clamp(x | 0, 0, WX - 1);
+    const zi = clamp(z | 0, 0, WZ - 1);
+    for (let y = WY - 1; y >= 0; y--) {
+      const id = this.data[y * LAYER + zi * WX + xi];
+      if (id !== AIR && id !== B.FLOWER && id !== B.TALLGRASS) return y;
+    }
+    return 0;
+  }
+
+  isSky(y) {
+    return y >= SKY_LINE;
+  }
+
+  isLavaAt(x, y, z) {
+    return this.get(x | 0, y | 0, z | 0) === B.LAVA;
+  }
+
+  /** The height map only, before any blocks are written. */
+  computeHeights() {
+    const s = this.seed;
+    for (let z = 0; z < WZ; z++) {
+      for (let x = 0; x < WX; x++) {
+        const cont = fbm2(x * 0.012 + 3.1, z * 0.012 - 7.3, 4, s);
+        const detail = fbm2(x * 0.055, z * 0.055, 3, s + 977);
+        const ridge = 1 - Math.abs(fbm2(x * 0.009 - 19, z * 0.009 + 31, 3, s + 2309) * 2 - 1);
+        const mtnRaw = fbm2(x * 0.006 + 70, z * 0.006 - 40, 3, s + 555);
+        const mtn = Math.max(0, mtnRaw - 0.55) * 2;
+        let h = 33 + cont * 7.5 + detail * 2.2 + ridge * 3 + Math.pow(mtn, 1.8) * 46;
+        h = clamp(Math.round(h), 32, 62);
+        this.heights[z * WX + x] = h;
       }
     }
-  }
 
-  set(x, y, z, type) {
-    if (x < 0 || y < 0 || z < 0 || x >= WX || y >= WY || z >= WZ) return;
-    const i = (y * WZ + z) * WX + x;
-    if (this.vox[i] === type) return;
-    this.vox[i] = type;
-    this.version++;
-    this.markDirty(x, y, z);
-    if (this.top && (x + z * WX) < this.top.length) {
-      const k = z * WX + x;
-      if (type !== 0 && y >= this.top[k]) this.top[k] = y;
-    }
-  }
-
-  setFast(x, y, z, type) {
-    if (x < 0 || y < 0 || z < 0 || x >= WX || y >= WY || z >= WZ) return;
-    this.vox[(y * WZ + z) * WX + x] = type;
-  }
-
-  topAt(x, z) {
-    for (let y = WY - 1; y >= 0; y--) if (this.isSolid(x, y, z)) return y;
-    return -1;
-  }
-
-  surfaceTop(x, z) {
-    if (x < 0 || z < 0 || x >= WX || z >= WZ) return -1;
-    return this.top[z * WX + x];
-  }
-
-  inside(x, y, z, r) {
-    return x >= r && z >= r && y >= r && x < WX - r && z < WZ - r && y < WY - r;
-  }
-
-  carve(x, y, z, r) {
-    for (let dx = -r; dx <= r; dx++) {
-      for (let dy = -r; dy <= r; dy++) {
-        for (let dz = -r; dz <= r; dz++) {
-          if (dx * dx + dy * dy + dz * dz > r * r + r * 0.4) continue;
-          const t = this.get(x + dx, y + dy, z + dz);
-          if (t === B.STONE || t === B.DIRT || t === B.GRASS) {
-            this.setFast(x + dx, y + dy, z + dz, B.AIR);
-          }
-        }
+    // Flatten the spawn plaza (and the forge yard) into a plateau at y 40.
+    for (let z = 0; z < WZ; z++) {
+      for (let x = 0; x < WX; x++) {
+        let h = this.heights[z * WX + x];
+        const d = Math.max(Math.abs(x - SPAWN_X), Math.abs(z - SPAWN_Z));
+        if (d <= 30) h = Math.round(lerp(40, h, smoothstep(13, 30, d)));
+        // the forge building sits north of the plaza on its own flat yard
+        const yard = Math.max(0, Math.max(64 - x, x - 80, 48 - z, z - 62));
+        if (yard < 9) h = Math.round(lerp(40, h, smoothstep(0, 9, yard)));
+        this.heights[z * WX + x] = h;
       }
     }
   }
 
   generate() {
-    const s = this.seed;
-    this.carveIsle(s);
-    this.carveCaves(s);
-    this.poolLava();
-    this.vein(B.COPPER, 48, 3, 14, 1.7, s + 11);
-    this.vein(B.IRON, 34, 8, 24, 1.5, s + 23);
-    this.vein(B.SUNSTONE, 8, 6, 30, 1.2, s + 37);
-    this.buildSky(s);
-    this.veinSky(B.CRYSTAL, 30, s + 51);
-    this.plantTrees(s);
-    this.buildForge();
-    this.measureRim();
-    this.findEmitters(s);
-    this.version = 0;
+    this.computeHeights();
+    this.buildTerrain();
+    this.carveCaves();
+    this.fillLavaSea();
+    this.buildSkyIslands();
+    this.placeOres();
+    this.decorateSurface();
+    this.buildSpawnPlaza();
+    this.markAllDirty();
+    return this;
   }
 
-  carveIsle(s) {
-    for (let x = 2; x < WX - 2; x++) {
-      for (let z = 2; z < WZ - 2; z++) {
-        const dx = x - CX, dz = z - CZ;
-        const r = Math.hypot(dx, dz);
-        const a = Math.atan2(dz, dx);
-        const edge = 33 + 4.6 * Math.sin(a * 3 + 0.7 + s * 0.0001)
-          + 3.0 * Math.sin(a * 5 - 1.2) + 2.2 * Math.cos(a * 2.1 + 0.3);
-        if (r > edge) continue;
-        const k = r / edge;
-        const hill = 2.6 * Math.sin(x * 0.17 + 1.1) + 2.1 * Math.cos(z * 0.15 - 0.4)
-          + 1.5 * Math.sin((x + z) * 0.09) + 2.4 * noise3(x * 0.05, 0, z * 0.05, s);
-        const topY = Math.round(46 + hill - k * k * 6.5);
-        const thick = Math.round(4 + 27 * Math.pow(Math.max(0, 1 - k * k), 0.7));
-        const bot = Math.max(6, topY - thick);
-        this.top[z * WX + x] = topY;
-        for (let y = topY; y >= bot; y--) {
-          const d = topY - y;
-          let t = d === 0 ? B.GRASS : d < 3 ? B.DIRT : B.STONE;
-          if (d >= 3) {
-            const n = noise3(x * 0.12, y * 0.12, z * 0.12, s + 3);
-            if (n > 0.66) t = B.DIRT;
-            else if (n < 0.30 && d > 6) t = B.STONE;
+  buildTerrain() {
+    const s = this.seed;
+    for (let z = 0; z < WZ; z++) {
+      for (let x = 0; x < WX; x++) {
+        const h = this.heights[z * WX + x];
+        const snowy = h >= 53;
+        const rocky = h >= 47;
+        for (let y = 0; y <= h; y++) {
+          let id = B.STONE;
+          if (y === 0) id = B.BEDROCK;
+          else if (y > h - 4) {
+            if (snowy) id = h - y < 2 ? B.SNOW : B.STONE;
+            else if (rocky) id = B.STONE;
+            else if (h <= 35) id = B.SAND;
+            else id = B.DIRT;
           }
-          this.setFast(x, y, z, t);
+          if (y === h) {
+            if (snowy) id = B.SNOW;
+            else if (rocky) id = B.STONE;
+            else if (h <= 35) id = B.SAND;
+            else id = B.GRASS;
+          }
+          this.data[idx(x, y, z)] = id;
+        }
+        // occasional dirt pockets in the mountains
+        if (rocky && noise2(x * 0.2, z * 0.2, s + 4111) > 0.72) {
+          this.data[idx(x, h, z)] = B.STONE;
         }
       }
     }
   }
 
-  carveCaves(s) {
-    let x = CX, y = 34, z = CZ;
-    for (let w = 0; w < 44; w++) {
-      x = 20 + Math.floor(hash(w, 7, 3, s) * (WX - 40));
-      z = 20 + Math.floor(hash(w, 11, 5, s) * (WZ - 40));
-      const top = this.top[z * WX + x];
-      if (top < 0) continue;
-      y = Math.max(14, top - 6 - Math.floor(hash(w, 3, 9, s) * 20));
-      let ax = x, ay = y, az = z;
-      let dx = hash(w, 1, 1, s) * 2 - 1;
-      let dy = (hash(w, 2, 2, s) - 0.55) * 0.8;
-      let dz = hash(w, 3, 3, s) * 2 - 1;
-      const steps = 26 + Math.floor(hash(w, 4, 4, s) * 40);
-      for (let i = 0; i < steps; i++) {
-        const r = 1 + (hash(w, i, 6, s) > 0.7 ? 1 : 0) + (hash(w, i, 8, s) > 0.9 ? 1 : 0);
-        this.carve(ax | 0, ay | 0, az | 0, r);
-        dx += (hash(w, i, 12, s) - 0.5) * 0.5;
-        dy += (hash(w, i, 13, s) - 0.5) * 0.4;
-        dz += (hash(w, i, 14, s) - 0.5) * 0.5;
-        dx = Math.max(-1, Math.min(1, dx));
-        dz = Math.max(-1, Math.min(1, dz));
-        ay = Math.max(12, Math.min(42, ay + dy));
-        ax = Math.max(8, Math.min(WX - 8, ax + dx * 1.4));
-        az = Math.max(8, Math.min(WZ - 8, az + dz * 1.4));
+  carveCaves() {
+    const s = this.seed;
+    for (let z = 1; z < WZ - 1; z++) {
+      for (let x = 1; x < WX - 1; x++) {
+        const h = this.heights[z * WX + x];
+        const top = Math.min(h - 2, 58);
+        for (let y = 1; y <= top; y++) {
+          const i = idx(x, y, z);
+          const id = this.data[i];
+          if (id === B.BEDROCK || id === AIR) continue;
+          // two noise fields: winding tunnels plus wide caverns
+          const tunnel = fbm3(x * 0.048, y * 0.078, z * 0.048, 3, s + 131);
+          const cavern = noise3(x * 0.024, y * 0.05, z * 0.024, s + 7717);
+          const deep = y < 20;
+          if (tunnel > 0.6 || (cavern > (deep ? 0.68 : 0.74) && y < h - 5)) {
+            this.data[i] = AIR;
+          }
+        }
+        // thin surface mouths so caves breathe into the plains
+        if (h > 36 && h < 52 && noise2(x * 0.05, z * 0.05, s + 991) > 0.86) {
+          const m = idx(x, h, z);
+          this.data[m] = AIR;
+          this.data[idx(x, h - 1, z)] = AIR;
+          this.data[idx(x, h - 2, z)] = AIR;
+        }
       }
     }
   }
 
-  poolLava() {
-    for (let x = 8; x < WX - 8; x += 2) {
-      for (let z = 8; z < WZ - 8; z += 2) {
-        for (let y = 16; y < 30; y++) {
-          if (this.get(x, y, z) !== B.AIR) continue;
-          if (!this.isSolid(x, y - 1, z)) continue;
-          if (this.get(x, y + 1, z) !== B.AIR) continue;
-          this.setFast(x, y, z, B.LAVA);
+  fillLavaSea() {
+    for (let y = 1; y <= 4; y++) {
+      for (let z = 0; z < WZ; z++) {
+        for (let x = 0; x < WX; x++) {
+          const i = idx(x, y, z);
+          if (this.data[i] === AIR) this.data[i] = B.LAVA;
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ sky
+
+  addIsland(cx, cy, cz, radius, opts = {}) {
+    const s = this.seed + cx * 31 + cz * 17 + cy * 7;
+    const rich = opts.rich !== undefined ? opts.rich : 0.55;
+    const island = { cx, cy, cz, radius, seed: s, rich, bounds: { x0: 0, x1: 0, y0: 99, y1: 0, z0: 0, z1: 0 } };
+    let y0 = 99;
+    let y1 = 0;
+    for (let dz = -radius; dz <= radius; dz++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const d2 = (dx * dx + dz * dz) / (radius * radius);
+        if (d2 > 1) continue;
+        const x = cx + dx;
+        const z = cz + dz;
+        if (x < 1 || x > WX - 2 || z < 1 || z > WZ - 2) continue;
+        const t = 1 - d2;
+        // wide near the top, tapering down into the hanging point
+        const width = Math.sqrt(t);
+        const top = cy + Math.round(width * 3.2 + noise2(x * 0.14, z * 0.14, s) * 2 - 1);
+        const depth = Math.max(1, Math.round(2 + width * 6 + noise2(x * 0.09 + 5, z * 0.09, s + 3) * 2.5));
+        let bot = top - depth;
+        // fringe spikes that dangle downward past the body
+        const spike = noise2(x * 0.3, z * 0.3, s + 9);
+        if (spike > 0.76) bot -= 1 + ((spike - 0.76) * 12) | 0;
+        for (let y = Math.max(65, bot); y <= top && y < WY; y++) {
+          const isBottom = y === Math.max(65, bot);
+          const id = isBottom ? B.MOSS : B.SKYSTONE;
+          this.data[idx(x, y, z)] = id;
+        }
+        if (Math.max(65, bot) < y0) y0 = Math.max(65, bot);
+        if (top > y1) y1 = top;
+      }
+    }
+    island.bounds = { x0: cx - radius, x1: cx + radius, y0, y1, z0: cz - radius, z1: cz + radius };
+    this.islands.push(island);
+    return island;
+  }
+
+  buildSkyIslands() {
+    // the island above the plaza: the Skywell throws you straight into it
+    this.spawnIsland = this.addIsland(SPAWN_X, 84, SPAWN_Z, 11, { rich: 0.9 });
+    const rng = this.rng;
+    let attempts = 0;
+    while (this.islands.length < 15 && attempts < 400) {
+      attempts++;
+      const cx = 16 + ((rng() * (WX - 32)) | 0);
+      const cz = 16 + ((rng() * (WZ - 32)) | 0);
+      if (Math.abs(cx - SPAWN_X) < 18 && Math.abs(cz - SPAWN_Z) < 18) continue;
+      const r = 5 + ((rng() * 7) | 0);
+      let ok = true;
+      for (const other of this.islands) {
+        if (Math.abs(other.cx - cx) < other.radius + r + 6 && Math.abs(other.cz - cz) < other.radius + r + 6) {
+          ok = false;
           break;
         }
       }
+      if (!ok) continue;
+      const cy = 74 + ((rng() * 16) | 0);
+      this.addIsland(cx, cy, cz, r, { rich: 0.2 + rng() * 0.6 });
+    }
+    // a handful of small high shards
+    for (let i = 0; i < 6; i++) {
+      const cx = 12 + ((rng() * (WX - 24)) | 0);
+      const cz = 12 + ((rng() * (WZ - 24)) | 0);
+      this.addIsland(cx, 86 + ((rng() * 8) | 0), cz, 3 + ((rng() * 2) | 0), { rich: 0.9 });
     }
   }
 
-  vein(type, count, minD, maxD, radius, s) {
-    for (let i = 0; i < count; i++) {
-      const x = 18 + Math.floor(hash(i, 21, 1, s) * (WX - 36));
-      const z = 18 + Math.floor(hash(i, 22, 2, s) * (WZ - 36));
-      const top = this.top[z * WX + x];
-      if (top < 0) continue;
-      const depth = minD + Math.floor(hash(i, 23, 3, s) * (maxD - minD));
-      const y = top - depth;
-      if (this.get(x, y, z) !== B.STONE) continue;
-      const r = radius + hash(i, 24, 4, s) * 0.8;
-      for (let dx = -3; dx <= 3; dx++) {
-        for (let dy = -3; dy <= 3; dy++) {
-          for (let dz = -3; dz <= 3; dz++) {
-            if (dx * dx + dy * dy + dz * dz > r * r) continue;
-            if (this.get(x + dx, y + dy, z + dz) !== B.STONE) continue;
-            if (hash(x + dx, y + dy, z + dz, s) > 0.86) continue;
-            this.setFast(x + dx, y + dy, z + dz, type);
-          }
-        }
-      }
-    }
-  }
+  // ------------------------------------------------------------ ore
 
-  buildSky(s) {
-    for (let n = 0; n < SKY_ISLETS.length; n++) {
-      const isle = SKY_ISLETS[n];
-      for (let x = isle.x - isle.rx; x <= isle.x + isle.rx; x++) {
-        for (let z = isle.z - isle.rz; z <= isle.z + isle.rz; z++) {
-          if (x < 2 || z < 2 || x >= WX - 2 || z >= WZ - 2) continue;
-          const nx = (x - isle.x) / isle.rx;
-          const nz = (z - isle.z) / isle.rz;
-          const rr = nx * nx + nz * nz;
-          if (rr > 1) continue;
-          const wobble = 1 + 0.18 * Math.sin(Math.atan2(nz, nx) * 4 + n) + 0.12 * noise3(x * 0.2, n, z * 0.2, s);
-          const depth = Math.round(isle.thick * Math.pow(1 - rr, 0.55) * wobble);
-          if (depth < 1) continue;
-          const under = isle.y + Math.round((1 - Math.sqrt(1 - rr)) * 2.5);
-          for (let y = under; y < under + depth && y < WY - 1; y++) {
-            const above = y - under;
-            let t = above === 0 ? B.GRASS : above < 2 ? B.DIRT : B.STONE;
-            if (above >= 3) {
-              const v = noise3(x * 0.25, y * 0.25, z * 0.25, s + n);
-              if (v > 0.72) t = B.DIRT;
-            }
-            this.setFast(x, y, z, t);
-          }
-        }
+  placeOres() {
+    const rng = this.rng;
+    const vein = (ore, x, y, z, size) => {
+      if (y < 1 || y >= WY - 1) return;
+      if (y > this.heights[clamp(z, 0, WZ - 1) * WX + clamp(x, 0, WX - 1)] - 1) return;
+      for (let k = 0; k < size; k++) {
+        const ox = x + ((rng() * 3) | 0) - 1;
+        const oy = y + ((rng() * 3) | 0) - 1;
+        const oz = z + ((rng() * 3) | 0) - 1;
+        if (ox < 1 || ox >= WX - 1 || oy < 1 || oy >= WY - 1 || oz < 1 || oz >= WZ - 1) continue;
+        const i = idx(ox, oy, oz);
+        const id = this.data[i];
+        if (id === B.STONE || id === B.DIRT || id === B.ROCK) this.data[i] = ore;
       }
-    }
-  }
-
-  veinSky(type, count, s) {
-    for (let i = 0; i < count; i++) {
-      const isle = SKY_ISLETS[Math.floor(hash(i, 31, 5, s) * SKY_ISLETS.length)];
-      const a = hash(i, 32, 6, s) * Math.PI * 2;
-      const rr = 0.45 + hash(i, 33, 7, s) * 0.55;
-      const x = Math.round(isle.x + Math.cos(a) * isle.rx * rr);
-      const z = Math.round(isle.z + Math.sin(a) * isle.rz * rr);
-      let under = -1;
-      for (let y = isle.y + 2; y < isle.y + isle.thick + 4; y++) {
-        if (this.isSolid(x, y, z)) { under = y; break; }
-      }
-      if (under < 0) continue;
-      const size = hash(i, 34, 8, s) > 0.6 ? 2 : 1;
-      for (let dx = -size; dx <= size; dx++) {
-        for (let dz = -size; dz <= size; dz++) {
-          for (let dy = 0; dy <= size; dy++) {
-            if (dx * dx + dz * dz > size * size) continue;
-            if (this.isSolid(x + dx, under + dy, z + dz)) {
-              this.setFast(x + dx, under + dy, z + dz, type);
-            }
-          }
-        }
-      }
-      // Glowing shard hanging under the islet.
-      if (hash(i, 35, 9, s) > 0.35) {
-        this.setFast(x, under - 1, z, type);
-        if (size === 2) this.setFast(x, under - 2, z, type);
-      }
-    }
-  }
-
-  plantTrees(s) {
-    for (let i = 0; i < 90; i++) {
-      const x = 20 + Math.floor(hash(i, 41, 1, s) * (WX - 40));
-      const z = 20 + Math.floor(hash(i, 42, 2, s) * (WZ - 40));
-      if (Math.hypot(x - CX, z - CZ) < 16) continue;
-      if (this.top[z * WX + x] < 0) continue;
-      const y = this.top[z * WX + x] + 1;
-      if (this.get(x, y, z) !== B.AIR) continue;
-      let clearOk = true;
-      for (let dx = -2; dx <= 2 && clearOk; dx++) {
-        for (let dz = -2; dz <= 2; dz++) {
-          if (this.isSolid(x + dx, y + 2, z + dz)) { clearOk = false; break; }
-        }
-      }
-      if (!clearOk) continue;
-      if (this.isSolid(x, y - 1, z) && this.get(x, y - 1, z) !== B.GRASS) continue;
-      const h = 4 + Math.floor(hash(i, 43, 3, s) * 3);
-      for (let k = 0; k < h; k++) this.setFast(x, y + k, z, B.WOOD);
-      const ly = y + h;
-      for (let dx = -2; dx <= 2; dx++) {
-        for (let dy = -1; dy <= 2; dy++) {
-          for (let dz = -2; dz <= 2; dz++) {
-            const d = dx * dx + dz * dz + dy * dy * 1.2;
-            if (d > 6.2) continue;
-            if (this.get(x + dx, ly + dy, z + dz) === B.AIR) {
-              this.setFast(x + dx, ly + dy, z + dz, B.LEAVES);
-            }
-          }
-        }
-      }
-    }
-    // Hanging trees under the upward sky islets.
-    for (const isle of SKY_ISLETS) {
-      const count = isle.big ? 10 : 3;
+    };
+    const scatter = (ore, count, yMin, yMax, sizeMin, sizeMax) => {
       for (let i = 0; i < count; i++) {
-        const a = hash(i, isle.x, isle.z, s) * 6.283;
-        const rr = 0.35 + hash(i, isle.x + 1, isle.z, s) * 0.45;
-        const x = Math.round(isle.x + Math.cos(a) * isle.rx * rr);
-        const z = Math.round(isle.z + Math.sin(a) * isle.rz * rr);
-        let under = -1;
-        for (let y = isle.y + 4; y >= isle.y - 4; y--) {
-          if (this.isSolid(x, y, z)) { under = y; break; }
+        const x = 2 + ((rng() * (WX - 4)) | 0);
+        const z = 2 + ((rng() * (WZ - 4)) | 0);
+        const y = yMin + ((rng() * (yMax - yMin)) | 0);
+        vein(ore, x, y, z, sizeMin + ((rng() * (sizeMax - sizeMin + 1)) | 0));
+      }
+    };
+
+    // plains tiers
+    scatter(B.COPPER, 760, 31, 50, 3, 6);
+    scatter(B.IRON, 430, 24, 44, 3, 5);
+    scatter(B.SUNSTONE, 78, 34, 52, 2, 4);
+    // cave tiers
+    scatter(B.GOLD, 430, 6, 30, 3, 5);
+    scatter(B.EMBERITE, 62, 2, 14, 2, 4);
+    // glow rock throughout the caves
+    scatter(B.GLOWROCK, 300, 3, 32, 2, 5);
+
+    // sky-crystal lives inside the islands, and the higher the island the rarer
+    const crystals = 150;
+    for (let i = 0; i < crystals; i++) {
+      const isl = this.islands[(rng() * this.islands.length) | 0];
+      if (!isl) continue;
+      const heightFactor = clamp((isl.cy - 72) / 22, 0, 1);
+      if (rng() > isl.rich * (1.15 - heightFactor * 0.55)) continue;
+      const b = isl.bounds;
+      const x = b.x0 + 2 + ((rng() * Math.max(1, b.x1 - b.x0 - 3)) | 0);
+      const z = b.z0 + 2 + ((rng() * Math.max(1, b.z1 - b.z0 - 3)) | 0);
+      const y = b.y0 + 1 + ((rng() * Math.max(1, b.y1 - b.y0 - 1)) | 0);
+      if (this.get(x, y, z) !== B.SKYSTONE) continue;
+      const size = 2 + ((rng() * 4) | 0);
+      for (let k = 0; k < size; k++) {
+        const ox = x + ((rng() * 3) | 0) - 1;
+        const oy = y + ((rng() * 3) | 0) - 1;
+        const oz = z + ((rng() * 3) | 0) - 1;
+        if (this.get(ox, oy, oz) === B.SKYSTONE) this.set(ox, oy, oz, B.SKYCRYSTAL, false);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ decoration
+
+  placeTree(x, y, z, rng) {
+    const height = 4 + ((rng() * 3) | 0);
+    for (let i = 1; i <= height; i++) {
+      if (this.get(x, y + i, z) === AIR) this.set(x, y + i, z, B.WOOD, false);
+    }
+    const top = y + height;
+    const radius = 2 + (rng() < 0.4 ? 1 : 0);
+    for (let dy = -1; dy <= radius; dy++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          const d = dx * dx + dz * dz + dy * dy * 1.6;
+          if (d > radius * radius + 1.2) continue;
+          if (d > radius * radius - 1 && rng() < 0.35) continue;
+          const tx = x + dx;
+          const ty = top + dy;
+          const tz = z + dz;
+          if (this.get(tx, ty, tz) === AIR) this.set(tx, ty, tz, B.LEAVES, false);
         }
-        if (under < 0) continue;
-        const h = 3 + Math.floor(hash(i, 51, 5, s) * 3);
-        for (let k = 1; k <= h; k++) {
-          if (this.get(x, under - k, z) === B.AIR) this.setFast(x, under - k, z, B.WOOD);
+      }
+    }
+    if (this.get(x, top + radius, z) === AIR) this.set(x, top + radius, z, B.LEAVES, false);
+  }
+
+  decorateSurface() {
+    const rng = this.rng;
+    let trees = 0;
+    for (let i = 0; i < 1400 && trees < 210; i++) {
+      const x = 3 + ((rng() * (WX - 6)) | 0);
+      const z = 3 + ((rng() * (WZ - 6)) | 0);
+      if (Math.abs(x - SPAWN_X) < 26 && Math.abs(z - SPAWN_Z) < 26) continue;
+      const h = this.heights[z * WX + x];
+      if (this.get(x, h, z) !== B.GRASS) continue;
+      const slope =
+        Math.abs(this.heights[z * WX + clamp(x + 1, 0, WX - 1)] - h) +
+        Math.abs(this.heights[clamp(z + 1, 0, WZ - 1) * WX + x] - h);
+      if (slope > 2) continue;
+      if (this.get(x, h + 1, z) !== AIR) continue;
+      this.placeTree(x, h, z, rng);
+      trees++;
+    }
+
+    // boulders
+    for (let i = 0; i < 190; i++) {
+      const x = 4 + ((rng() * (WX - 8)) | 0);
+      const z = 4 + ((rng() * (WZ - 8)) | 0);
+      if (Math.abs(x - SPAWN_X) < 22 && Math.abs(z - SPAWN_Z) < 22) continue;
+      const h = this.heights[z * WX + x];
+      if (this.get(x, h, z) !== B.GRASS) continue;
+      const r = 1 + ((rng() * 2) | 0);
+      for (let dz = -r; dz <= r; dz++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (dx * dx + dz * dz > r * r + 0.4) continue;
+          const bx = x + dx;
+          const bz = z + dz;
+          const bh = this.heights[bz * WX + bx];
+          const lift = r - Math.abs(dx) - Math.abs(dz) > 0 ? 1 : 0;
+          for (let y = bh; y <= bh + lift; y++) {
+            if (this.get(bx, y, bz) === AIR || y === bh) this.set(bx, y, bz, rng() < 0.3 ? B.ROCK : B.STONE, false);
+          }
         }
-        const ly = under - h;
+      }
+    }
+
+    // flowers and grass tufts
+    for (let i = 0; i < 5200; i++) {
+      const x = 2 + ((rng() * (WX - 4)) | 0);
+      const z = 2 + ((rng() * (WZ - 4)) | 0);
+      const h = this.heights[z * WX + x];
+      if (this.get(x, h, z) !== B.GRASS) continue;
+      if (this.get(x, h + 1, z) !== AIR) continue;
+      const r = rng();
+      if (r < 0.28) this.set(x, h + 1, z, B.FLOWER, false);
+      else if (r < 0.86) this.set(x, h + 1, z, B.TALLGRASS, false);
+    }
+
+    // a few hardy tufts on the snow line
+    for (let i = 0; i < 260; i++) {
+      const x = 2 + ((rng() * (WX - 4)) | 0);
+      const z = 2 + ((rng() * (WZ - 4)) | 0);
+      const h = this.heights[z * WX + x];
+      if (this.get(x, h, z) === B.SNOW && this.get(x, h + 1, z) === AIR && rng() < 0.5) {
+        this.set(x, h + 1, z, B.TALLGRASS, false);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ structures
+
+  buildSpawnPlaza() {
+    const base = 40;
+    // plaza floor
+    for (let dz = -11; dz <= 11; dz++) {
+      for (let dx = -11; dx <= 11; dx++) {
+        if (dx * dx + dz * dz > 11 * 11) continue;
+        const x = SPAWN_X + dx;
+        const z = SPAWN_Z + dz;
+        if (x < 1 || x >= WX - 1 || z < 1 || z >= WZ - 1) continue;
+        this.set(x, base, z, B.PLATFORM, false);
+        for (let y = base + 1; y <= base + 12; y++) this.set(x, y, z, AIR, false);
+        if (this.get(x, base - 1, z) !== B.LAVA) this.set(x, base - 1, z, B.STONE, false);
+      }
+    }
+    // plaza edge trim + lamps
+    for (let a = 0; a < 16; a++) {
+      const ang = (a / 16) * Math.PI * 2;
+      const x = Math.round(SPAWN_X + Math.cos(ang) * 10);
+      const z = Math.round(SPAWN_Z + Math.sin(ang) * 10);
+      this.set(x, base, z, B.FORGE_BRICK, false);
+    }
+    for (const [dx, dz] of [[-8, -8], [8, -8], [-8, 8], [8, 8]]) {
+      const x = SPAWN_X + dx;
+      const z = SPAWN_Z + dz;
+      for (let y = base + 1; y <= base + 3; y++) this.set(x, y, z, B.WOOD, false);
+      this.set(x, base + 4, z, B.GLOWROCK, false);
+    }
+
+    // ---------------- the forge building, north side of the plaza
+    const fx = 72;
+    const fz = 55;
+    for (let dz = -5; dz <= 5; dz++) {
+      for (let dx = -5; dx <= 5; dx++) {
+        const x = fx + dx;
+        const z = fz + dz;
+        const wall = Math.abs(dx) === 5 || Math.abs(dz) === 5;
+        for (let y = base + 1; y <= base + 4; y++) {
+          if (wall) this.set(x, y, z, B.FORGE_BRICK, false);
+          else this.set(x, y, z, AIR, false);
+        }
+        for (let y = base + 5; y <= base + 5; y++) this.set(x, y, z, B.FORGE_BRICK, false);
+        this.set(x, base, z, B.PLATFORM, false);
+      }
+    }
+    // door on the plaza-facing south wall
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let y = base + 1; y <= base + 2; y++) this.set(fx + dx, y, fz + 5, AIR, false);
+    }
+    // corner pillars and glow caps
+    for (const [dx, dz] of [[-5, -5], [5, -5], [-5, 5], [5, 5]]) {
+      for (let y = base + 1; y <= base + 6; y++) this.set(fx + dx, y, fz + dz, B.FORGE_BRICK, false);
+      this.set(fx + dx, base + 7, fz + dz, B.GLOWROCK, false);
+    }
+    // the forge mouth in the back wall: core block plus a glowing surround
+    this.set(fx, base + 1, fz - 4, B.FORGE_CORE, false);
+    this.set(fx, base + 2, fz - 4, B.FORGE_CORE, false);
+    this.forgePos = { x: fx, y: base + 1, z: fz - 4 };
+    for (const [dx, dy] of [[-2, 0], [2, 0], [-2, 1], [2, 1], [0, 2], [-1, 2], [1, 2], [0, 3]]) {
+      this.set(fx + dx, base + 1 + dy, fz - 3, B.FORGE_BRICK, false);
+    }
+    // interior anvil platform and glow lamps
+    this.set(fx - 3, base + 1, fz + 1, B.PLATFORM, false);
+    this.set(fx + 3, base + 1, fz + 1, B.PLATFORM, false);
+    this.set(fx - 3, base + 2, fz + 1, B.GLOWROCK, false);
+    this.set(fx + 3, base + 2, fz + 1, B.GLOWROCK, false);
+    // roof ridge
+    for (let dx = -5; dx <= 5; dx++) this.set(fx + dx, base + 6, fz, B.FORGE_BRICK, false);
+
+    // ---------------- the Skywell launcher, east side of the plaza
+    const sx = 78;
+    const sz = 78;
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const x = sx + dx;
+        const z = sz + dz;
+        this.set(x, base, z, B.PLATFORM, false);
+        this.set(x, base + 1, z, AIR, false);
+        this.set(x, base + 2, z, AIR, false);
+      }
+    }
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        this.set(sx + dx, base, sz + dz, B.SKYWELL, false);
+      }
+    }
+    this.set(sx, base + 1, sz, AIR, false);
+    this.skywellPos = { x: sx + 0.5, y: base, z: sz + 0.5 };
+
+    // a couple of crates near the forge door
+    for (const [x, z] of [[fx - 6, fz + 7], [fx + 6, fz + 7]]) {
+      this.set(x, base + 1, z, B.WOOD, false);
+      this.set(x, base + 2, z, B.PLATFORM, false);
+    }
+
+    // clear the space above the launcher so the ride is not blocked
+    for (let y = base + 3; y < 66; y++) {
+      for (let dz = -2; dz <= 2; dz++) {
         for (let dx = -2; dx <= 2; dx++) {
-          for (let dy = -2; dy <= 1; dy++) {
-            for (let dz = -2; dz <= 2; dz++) {
-              if (dx * dx + dz * dz + dy * dy * 1.2 > 6.0) continue;
-              if (this.get(x + dx, ly + dy, z + dz) === B.AIR) {
-                this.setFast(x + dx, ly + dy, z + dz, B.LEAVES);
-              }
-            }
-          }
+          this.set(sx + dx, y, sz + dz, AIR, false);
         }
       }
     }
   }
 
-  buildForge() {
-    const R = 9;
-    // The plaza is a plateau on the island's high point, never a pit.
-    let y = 0;
-    for (let dx = -R - 1; dx <= R + 1; dx++) {
-      for (let dz = -R - 1; dz <= R + 1; dz++) {
-        const t = this.surfaceTop(CX + dx, CZ + dz);
-        if (t > y) y = t;
-      }
+  /** Signs of life: is there a solid block in the few voxels under a point. */
+  groundBelow(x, y, z, maxDrop = 6) {
+    for (let i = 0; i <= maxDrop; i++) {
+      const yy = Math.floor(y) - i;
+      if (this.get(Math.floor(x), yy, Math.floor(z)) !== AIR) return yy + 1;
     }
-    this.plazaY = y;
-    for (let dx = -R; dx <= R; dx++) {
-      for (let dz = -R; dz <= R; dz++) {
-        const rr = dx * dx + dz * dz;
-        if (rr > R * R) continue;
-        const x = CX + dx, z = CZ + dz;
-        for (let yy = y + 1; yy <= y + 9; yy++) {
-          if (yy < WY) this.setFast(x, yy, z, B.AIR);
-        }
-        const edge = rr > (R - 1) * (R - 1);
-        this.setFast(x, y, z, edge ? B.GRASS : B.COBBLE);
-        for (let yy = y - 1; yy >= y - 4; yy--) {
-          if (!this.isSolid(x, yy, z)) this.setFast(x, yy, z, yy === y - 1 ? B.DIRT : B.STONE);
-        }
-      }
-    }
-    this.forge = { x: CX, y: y + 1, z: CZ };
-    this.setFast(CX, y + 1, CZ, B.FORGE);
-    this.setFast(CX, y + 2, CZ, B.ANCHOR);
-    // Four pillars and a plank roof make the forge a landmark.
-    for (const [px, pz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) {
-      for (let k = 1; k <= 5; k++) this.setFast(CX + px, y + k, CZ + pz, B.COBBLE);
-      this.setFast(CX + px, y + 6, CZ + pz, B.LANTERN);
-      for (let k = 1; k <= 3; k++) this.setFast(CX + px + (px > 0 ? -1 : 1), y + k, CZ + pz, B.AIR);
-    }
-    for (let dx = -5; dx <= 5; dx++) {
-      for (let dz = -5; dz <= 5; dz++) {
-        if (Math.abs(dx) === 5 && Math.abs(dz) === 5) continue;
-        this.setFast(CX + dx, y + 7, CZ + dz, B.PLANK);
-      }
-    }
-    this.spawn = { x: CX + 0.5, y: y + 2.4, z: CZ + 7.5 };
+    return null;
   }
 
-  measureRim() {
-    const rim = [];
-    for (let i = 0; i < SKY_ISLETS.length; i++) {
-      const isle = SKY_ISLETS[i];
-      for (let y = isle.y - 2; y <= isle.y + isle.thick + 2; y++) {
-        for (let x = isle.x - isle.rx - 1; x <= isle.x + isle.rx + 1; x++) {
-          for (let z = isle.z - isle.rz - 1; z <= isle.z + isle.rz + 1; z++) {
-            if (!this.isSolid(x, y, z)) continue;
-            let edge = false;
-            for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-              if (!this.isSolid(x + dx, y, z + dz)) { edge = true; break; }
-            }
-            if (!edge) continue;
-            if (!this.isSolid(x, y + 1, z)) edge = true;
-            if (edge) rim.push({ x, y, z, isle: i });
-          }
-        }
-      }
+  groundAbove(x, y, z, maxRise = 6) {
+    for (let i = 0; i <= maxRise; i++) {
+      const yy = Math.floor(y) + i;
+      if (this.get(Math.floor(x), yy, Math.floor(z)) !== AIR) return yy - 1;
     }
-    this.skyRim = rim;
-  }
-
-  findEmitters(s) {
-    const cr = [];
-    for (const isle of SKY_ISLETS) {
-      const n = isle.big ? 9 : 3;
-      for (let i = 0; i < n; i++) {
-        const a = hash(i, isle.x, isle.z, s + 5) * 6.283;
-        const rr = 0.3 + hash(i, isle.x + 3, isle.z, s) * 0.6;
-        const x = Math.round(isle.x + Math.cos(a) * isle.rx * rr);
-        const z = Math.round(isle.z + Math.sin(a) * isle.rz * rr);
-        for (let y = isle.y + 2; y >= isle.y - 5; y--) {
-          if (this.isSolid(x, y, z)) { cr.push({ x: x + 0.5, y: y - 0.2, z: z + 0.5 }); break; }
-        }
-      }
-    }
-    for (let x = 6; x < WX - 6; x += 7) {
-      for (let z = 6; z < WZ - 6; z += 7) {
-        if (!this.isSolid(x, this.topAt(x, z), z)) continue;
-        const y = this.topAt(x, z);
-        if (y > 40 && y < 52) {
-          let edge = false;
-          for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2]]) {
-            if (!this.isSolid(x + dx, y - 5, z + dz)) edge = true;
-          }
-          if (edge && this.emitters.falls.length < 4) {
-            this.emitters.falls.push({ x: x + 0.5, y: y + 0.2, z: z + 0.5 });
-          }
-        }
-      }
-    }
-    this.emitters.crystals = cr;
-  }
-
-  isAnchored(x, y, z) {
-    for (const a of this.anchors) {
-      const dx = a.x - x, dy = a.y - y, dz = a.z - z;
-      if (dx * dx + dy * dy + dz * dz <= ANCHOR_RADIUS * ANCHOR_RADIUS) return true;
-    }
-    return false;
-  }
-
-  addAnchor(x, y, z) {
-    if (!this.anchors.some((a) => a.x === x && a.y === y && a.z === z)) this.anchors.push({ x, y, z });
-    let healed = 0;
-    for (const [k, c] of this.cracks) {
-      const dx = c.x - x, dy = c.y - y, dz = c.z - z;
-      if (dx * dx + dy * dy + dz * dz <= ANCHOR_RADIUS * ANCHOR_RADIUS) {
-        this.cracks.delete(k);
-        healed++;
-      }
-    }
-    return healed;
-  }
-
-  updateCrumble(dt, px, py, pz) {
-    const events = [];
-    this.crackClock -= dt;
-    this.spreadClock -= dt;
-    if (this.crackClock <= 0) {
-      this.crackClock = 2.2;
-      const cands = [];
-      for (const t of this.skyRim) {
-        const key = t.x + ',' + t.y + ',' + t.z;
-        if (this.cracks.has(key)) continue;
-        if (!this.isSolid(t.x, t.y, t.z)) continue;
-        if (this.isAnchored(t.x, t.y, t.z)) continue;
-        const d = (t.x - px) ** 2 + (t.y - py) ** 2 + (t.z - pz) ** 2;
-        if (d > 2600) continue;
-        cands.push(t);
-      }
-      for (let i = 0; i < 2 && cands.length; i++) {
-        const pick = cands[(Math.random() * cands.length) | 0];
-        this.cracks.set(pick.x + ',' + pick.y + ',' + pick.z, {
-          x: pick.x, y: pick.y, z: pick.z, level: 1,
-        });
-        events.push({ kind: 'crack', x: pick.x, y: pick.y, z: pick.z });
-      }
-    }
-    if (this.spreadClock <= 0) {
-      this.spreadClock = 2.8;
-      for (const [k, c] of this.cracks) {
-        if (!this.isSolid(c.x, c.y, c.z) || this.isAnchored(c.x, c.y, c.z)) {
-          this.cracks.delete(k);
-          continue;
-        }
-        c.level++;
-        if (c.level >= 3) {
-          const type = this.get(c.x, c.y, c.z);
-          this.cracks.delete(k);
-          this.set(c.x, c.y, c.z, B.AIR);
-          events.push({ kind: 'fall', x: c.x, y: c.y, z: c.z, type });
-        }
-      }
-    }
-    return events;
+    return null;
   }
 }

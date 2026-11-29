@@ -1,103 +1,145 @@
-// blocks.js — every shared number, the block table, the ores and the hotbar.
+// blocks.js - the voxel palette: block ids, properties, ore tiers.
+// Everything else in the game talks about blocks through this file.
 
-export const CHUNK = 16;
-export const WX = 144;
-export const WY = 96;
-export const WZ = 144;
-export const NX = WX / CHUNK;
-export const NY = WY / CHUNK;
-export const NZ = WZ / CHUNK;
-
-export const GRAVITY = 26;
-export const MOVE_SPEED = 5.4;
-export const JUMP = 8.4;
-export const REACH = 5.5;
-export const EYE = 0.72;
-export const PLAYER_R = 0.32;
-export const PLAYER_H = 1.72;
-export const START_LIVES = 3;
-export const ANCHOR_RADIUS = 6;
-export const FLIP_UP = 64;   // above this the sky's gravity takes hold
-export const FLIP_DOWN = 57; // and below this it lets go again
-export const SPAWN_ISLE_Y = 73;
-
-// Texture atlas tiles (8 x 8 grid of 128 px cells).
-export const T = {
-  grassTop: 0, grassSide: 1, dirt: 2, stone: 3, copper: 4, iron: 5,
-  sunstone: 6, gold: 7, emberite: 8, crystal: 9, plank: 10, anchor: 11,
-  lantern: 12, lava: 13, wood: 14, woodTop: 15, leaves: 16, forge: 17,
-  cobble: 18, crystalRock: 19,
-};
+import { T } from './atlas.js';
 
 export const B = {
-  AIR: 0, GRASS: 1, DIRT: 2, STONE: 3, COPPER: 4, IRON: 5, SUNSTONE: 6,
-  GOLD: 7, EMBERITE: 8, CRYSTAL: 9, PLANK: 10, ANCHOR: 11, LANTERN: 12,
-  LAVA: 13, WOOD: 14, LEAVES: 15, FORGE: 16, COBBLE: 17,
+  AIR: 0,
+  BEDROCK: 1,
+  STONE: 2,
+  DIRT: 3,
+  GRASS: 4,
+  SAND: 5,
+  SNOW: 6,
+  WOOD: 7,
+  LEAVES: 8,
+  COPPER: 9,
+  IRON: 10,
+  GOLD: 11,
+  SUNSTONE: 12,
+  EMBERITE: 13,
+  SKYCRYSTAL: 14,
+  LAVA: 15,
+  GLOWROCK: 16,
+  FORGE_BRICK: 17,
+  FORGE_CORE: 18,
+  PLATFORM: 19,
+  FLOWER: 20,
+  TALLGRASS: 21,
+  MOSS: 22,
+  SKYSTONE: 23,
+  SKYWELL: 24,
+  ROCK: 25,
 };
 
-function def(name, tiles, hard, tier, drop, score, emis) {
-  return {
-    name, tiles, hard, tier, drop, score, emis: emis || 0,
-    solid: true, opaque: true,
-    color: tiles.color || '#8899aa',
-  };
+const def = (id, name, opts) => ({
+  id,
+  name,
+  solid: true,
+  opaque: true,
+  cross: false,
+  liquid: false,
+  hardness: 0.8,
+  emit: 0,
+  color: '#888888',
+  drop: null,
+  tiles: null,
+  ...opts,
+});
+
+/**
+ * BLOCKS[id] - every property the renderer, world and player need.
+ *   solid     blocks movement
+ *   opaque    hides the neighbouring face
+ *   cross     drawn as two crossed billboards (flowers, tufts)
+ *   hardness  base seconds to break with a bare hand (multiplied by the tool)
+ *   emit      0..1 emissive strength (lava, glow rock, forge, skywell)
+ *   drop      [{ block }] or [{ ore }] or null
+ */
+export const BLOCKS = [
+  def(B.AIR, 'air', { solid: false, opaque: false, hardness: 0, color: '#000000' }),
+  def(B.BEDROCK, 'bedrock', { hardness: -1, color: '#2a2a31', tiles: [T.BEDROCK, T.BEDROCK, T.BEDROCK] }),
+  def(B.STONE, 'stone', { hardness: 0.85, color: '#686c76', drop: [{ block: B.STONE }], tiles: [T.STONE, T.STONE, T.STONE] }),
+  def(B.DIRT, 'dirt', { hardness: 0.4, color: '#6d4c33', drop: [{ block: B.DIRT }], tiles: [T.DIRT, T.DIRT, T.DIRT] }),
+  def(B.GRASS, 'grass', { hardness: 0.45, color: '#4c7a37', drop: [{ block: B.DIRT }], tiles: [T.GRASS_TOP, T.DIRT, T.GRASS_SIDE] }),
+  def(B.SAND, 'sand', { hardness: 0.35, color: '#c9b57c', drop: [{ block: B.SAND }], tiles: [T.SAND, T.SAND, T.SAND] }),
+  def(B.SNOW, 'snow', { hardness: 0.3, color: '#e6edf4', drop: [{ block: B.SNOW }], tiles: [T.SNOW, T.SNOW, T.SNOW] }),
+  def(B.WOOD, 'wood', { hardness: 0.55, color: '#6b4a2e', drop: [{ block: B.WOOD }], tiles: [T.WOOD_TOP, T.WOOD_TOP, T.WOOD_SIDE] }),
+  def(B.LEAVES, 'leaves', { hardness: 0.22, color: '#2f5a2c', drop: [{ block: B.LEAVES }], tiles: [T.LEAVES, T.LEAVES, T.LEAVES] }),
+  def(B.COPPER, 'copper ore', { hardness: 1.15, color: '#c07a3e', drop: [{ ore: 'copper' }], tiles: [T.COPPER, T.COPPER, T.COPPER] }),
+  def(B.IRON, 'iron ore', { hardness: 1.5, color: '#b9c2cc', drop: [{ ore: 'iron' }], tiles: [T.IRON, T.IRON, T.IRON] }),
+  def(B.GOLD, 'gold ore', { hardness: 1.8, color: '#e8c24a', drop: [{ ore: 'gold' }], tiles: [T.GOLD, T.GOLD, T.GOLD] }),
+  def(B.SUNSTONE, 'sunstone', { hardness: 2.6, emit: 0.35, color: '#ff9a3c', drop: [{ ore: 'sunstone' }], tiles: [T.SUNSTONE, T.SUNSTONE, T.SUNSTONE] }),
+  def(B.EMBERITE, 'emberite', { hardness: 2.9, emit: 0.4, color: '#e0432f', drop: [{ ore: 'emberite' }], tiles: [T.EMBERITE, T.EMBERITE, T.EMBERITE] }),
+  def(B.SKYCRYSTAL, 'sky-crystal', { hardness: 2.4, emit: 0.5, color: '#74d6e8', drop: [{ ore: 'skycrystal' }], tiles: [T.SKYCRYSTAL, T.SKYCRYSTAL, T.SKYCRYSTAL] }),
+  def(B.LAVA, 'lava', { solid: false, opaque: false, liquid: true, hardness: -1, emit: 1, color: '#ff7a1e', tiles: [T.LAVA, T.LAVA, T.LAVA] }),
+  def(B.GLOWROCK, 'glow rock', { hardness: 1.3, emit: 0.85, color: '#4fe3d2', drop: [{ block: B.GLOWROCK }], tiles: [T.GLOWROCK, T.GLOWROCK, T.GLOWROCK] }),
+  def(B.FORGE_BRICK, 'forge brick', { hardness: 2.0, color: '#4a4149', drop: [{ block: B.FORGE_BRICK }], tiles: [T.BRICK, T.BRICK, T.BRICK] }),
+  def(B.FORGE_CORE, 'the forge', { hardness: -1, emit: 1, color: '#ff7a1e', tiles: [T.BRICK, T.BRICK, T.FORGE_FACE] }),
+  def(B.PLATFORM, 'plating', { hardness: 1.6, color: '#4c4a52', drop: [{ block: B.PLATFORM }], tiles: [T.PLATFORM, T.PLATFORM, T.PLATFORM] }),
+  def(B.FLOWER, 'flower', { solid: false, opaque: false, cross: true, hardness: 0.05, drop: null, tiles: [T.FLOWER, T.FLOWER, T.FLOWER] }),
+  def(B.TALLGRASS, 'grass tuft', { solid: false, opaque: false, cross: true, hardness: 0.05, drop: null, tiles: [T.TALLGRASS, T.TALLGRASS, T.TALLGRASS] }),
+  def(B.MOSS, 'moss', { hardness: 0.5, color: '#2c4a3c', drop: [{ block: B.MOSS }], tiles: [T.MOSS, T.MOSS, T.MOSS] }),
+  def(B.SKYSTONE, 'sky stone', { hardness: 1.2, color: '#6f6a86', drop: [{ block: B.SKYSTONE }], tiles: [T.SKYSTONE, T.SKYSTONE, T.SKYSTONE] }),
+  def(B.SKYWELL, 'skywell', { hardness: -1, emit: 0.9, color: '#4fd8e8', tiles: [T.SKYWELL, T.SKYWELL, T.SKYWELL] }),
+  def(B.ROCK, 'mossy rock', { hardness: 0.95, color: '#62666c', drop: [{ block: B.STONE }], tiles: [T.ROCK, T.ROCK, T.ROCK] }),
+];
+
+export function blockOf(id) {
+  return BLOCKS[id] || BLOCKS[0];
 }
 
-// tiles = [side, top, bottom]; hard = seconds with the rusty pick.
-export const BLOCKS = {
-  [B.AIR]: { name: 'Air', solid: false, opaque: false, hard: 0, tier: 0, drop: null, score: 0, emis: 0, tiles: [0, 0, 0], color: '#000000' },
-  // the bottom face is green too: on the upside-down sky islets the grass
-  // grows on the downward side, which is the twist's clearest visual
-  [B.GRASS]: { ...def('Grass', [T.grassSide, T.grassTop, T.grassTop], 0.3, 0, 'grass', 0, 0), color: '#5c9a4a' },
-  [B.DIRT]: { ...def('Dirt', [T.dirt, T.dirt, T.dirt], 0.35, 0, 'dirt', 0, 0), color: '#8b6549' },
-  [B.STONE]: { ...def('Stone', [T.stone, T.stone, T.stone], 0.7, 0, 'stone', 2, 0), color: '#68757f' },
-  [B.COPPER]: { ...def('Copper', [T.copper, T.copper, T.copper], 0.95, 0, 'copper', 5, 0), color: '#d0804f' },
-  [B.IRON]: { ...def('Iron', [T.iron, T.iron, T.iron], 1.3, 1, 'iron', 15, 0), color: '#c6d2de' },
-  [B.SUNSTONE]: { ...def('Sunstone', [T.sunstone, T.sunstone, T.sunstone], 1.7, 2, 'sunstone', 70, 0.55), color: '#f0a742' },
-  [B.GOLD]: { ...def('Gold', [T.gold, T.gold, T.gold], 1.7, 2, 'gold', 35, 0), color: '#e8bd4f' },
-  [B.EMBERITE]: { ...def('Emberite', [T.emberite, T.emberite, T.emberite], 2.3, 3, 'emberite', 110, 0.8), color: '#ff6a3d' },
-  [B.CRYSTAL]: { ...def('Sky-Crystal', [T.crystal, T.crystal, T.crystal], 2.1, 3, 'crystal', 120, 0.85), color: '#6fe8ff' },
-  [B.PLANK]: { ...def('Bridge Plank', [T.plank, T.plank, T.plank], 0.25, 0, 'plank', 0, 0), color: '#c99a63' },
-  [B.ANCHOR]: { ...def('Anchor Block', [T.anchor, T.anchor, T.anchor], 1.8, 0, 'anchor', 0, 0.25), color: '#55656f' },
-  [B.LANTERN]: { ...def('Crystal Lantern', [T.lantern, T.lantern, T.lantern], 0.3, 0, 'lantern', 0, 1), color: '#ffca6a' },
-  [B.LAVA]: { ...def('Lava', [T.lava, T.lava, T.lava], 99, 9, null, 0, 1), color: '#ff7b2e' },
-  [B.WOOD]: { ...def('Wood', [T.wood, T.woodTop, T.woodTop], 0.5, 0, 'wood', 0, 0), color: '#8a623d' },
-  [B.LEAVES]: { ...def('Leaves', [T.leaves, T.leaves, T.leaves], 0.2, 0, null, 0, 0), color: '#3f7d38' },
-  [B.FORGE]: { ...def('The Forge', [T.forge, T.forge, T.forge], 999, 9, null, 0, 1), color: '#ff9a3d' },
-  [B.COBBLE]: { ...def('Cobble', [T.cobble, T.cobble, T.cobble], 0.8, 0, 'cobble', 1, 0), color: '#7b8489' },
+export function isSolid(id) {
+  return BLOCKS[id] ? BLOCKS[id].solid : false;
+}
+
+export function isOpaque(id) {
+  return BLOCKS[id] ? BLOCKS[id].opaque : false;
+}
+
+export function isCross(id) {
+  return BLOCKS[id] ? BLOCKS[id].cross : false;
+}
+
+/** The four hotbar-addressable building blocks plus two extras (1..6). */
+export const HOTBAR = [B.STONE, B.DIRT, B.GRASS, B.WOOD, B.LEAVES, B.SAND];
+
+/** Every mineable block that has a placeable slot, by id (for inventories). */
+export const PLACEABLE = new Set([
+  B.STONE,
+  B.DIRT,
+  B.GRASS,
+  B.WOOD,
+  B.LEAVES,
+  B.SAND,
+  B.SNOW,
+  B.SKYSTONE,
+  B.MOSS,
+  B.GLOWROCK,
+  B.PLATFORM,
+  B.FORGE_BRICK,
+  B.ROCK,
+]);
+
+/**
+ * Ore tiers, in the order they appear in the pack. `mythic` ores are the three
+ * the legendary set needs; `world` names where the tier lives.
+ */
+export const ORES = {
+  copper: { key: 'copper', name: 'Copper', color: '#c07a3e', glow: '#f0b070', block: B.COPPER, world: 'plains', mythic: false },
+  iron: { key: 'iron', name: 'Iron', color: '#b9c2cc', glow: '#eef4fa', block: B.IRON, world: 'plains', mythic: false },
+  sunstone: { key: 'sunstone', name: 'Sunstone', color: '#ff9a3c', glow: '#ffe6a0', block: B.SUNSTONE, world: 'plains', mythic: true },
+  gold: { key: 'gold', name: 'Gold', color: '#e8c24a', glow: '#fff0a8', block: B.GOLD, world: 'caves', mythic: false },
+  emberite: { key: 'emberite', name: 'Emberite', color: '#e0432f', glow: '#ffb066', block: B.EMBERITE, world: 'caves', mythic: true },
+  skycrystal: { key: 'skycrystal', name: 'Sky-Crystal', color: '#74d6e8', glow: '#e6feff', block: B.SKYCRYSTAL, world: 'sky', mythic: true },
 };
 
-export const HOTBAR = [
-  { block: B.GRASS, inv: 'grass', label: 'Grass' },
-  { block: B.DIRT, inv: 'dirt', label: 'Dirt' },
-  { block: B.STONE, inv: 'stone', label: 'Stone' },
-  { block: B.WOOD, inv: 'wood', label: 'Wood' },
-  { block: B.PLANK, inv: 'plank', label: 'Plank' },
-  { block: B.ANCHOR, inv: 'anchor', label: 'Anchor' },
-  { block: B.LANTERN, inv: 'lantern', label: 'Lantern' },
-];
+export const ORE_LIST = ['copper', 'iron', 'sunstone', 'gold', 'emberite', 'skycrystal'];
 
-export const ORE_KEYS = ['copper', 'iron', 'sunstone', 'gold', 'emberite', 'crystal'];
-export const MYTHIC_KEYS = ['sunstone', 'emberite', 'crystal'];
-export const ORE_INFO = {
-  copper: { name: 'Copper', color: '#d0804f' },
-  iron: { name: 'Iron', color: '#c6d2de' },
-  sunstone: { name: 'Sunstone', color: '#f0a742' },
-  gold: { name: 'Gold', color: '#e8bd4f' },
-  emberite: { name: 'Emberite', color: '#ff6a3d' },
-  crystal: { name: 'Sky-Crystal', color: '#6fe8ff' },
-};
+export const MYTHIC_ORES = ['sunstone', 'emberite', 'skycrystal'];
 
-export const PICKAXES = [
-  { name: 'Rusty Pick', tier: 0, speed: 1 },
-  { name: 'Copper Pick', tier: 1, speed: 1.5 },
-  { name: 'Iron Pick', tier: 2, speed: 2.0 },
-  { name: 'Gold Pick', tier: 3, speed: 2.7 },
-  { name: 'Starforged Pick', tier: 4, speed: 3.6 },
-];
-
-export const ZONES = {
-  surface: { name: 'SURFACE ISLE', danger: 1, enemy: 'mite' },
-  caves: { name: 'UNDERGROUND CAVES', danger: 2, enemy: 'bat' },
-  sky: { name: 'SKY ISLETS', danger: 3, enemy: 'wisp' },
+export const WORLD_LABEL = {
+  surface: 'Plains',
+  cave: 'Caves',
+  sky: 'Sky',
 };

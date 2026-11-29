@@ -1,70 +1,216 @@
-// forge.js — the anvil's recipes, their costs, and how crafting changes a run.
+// forge.js - recipes, the forge menu's data, equipment and the legendary set.
+//
+// One weapon and one armour are worn at a time. Higher tiers simply replace
+// what you have; nothing is ever lost. The three mythical ores forge the two
+// pieces that end the game.
 
-import { ORE_INFO } from './blocks.js';
-
-export const STAR_PIECES = ['pick', 'sword', 'armor'];
+export const LEGENDARY_WEAPON = 'dawnforge_greatblade';
+export const LEGENDARY_ARMOR = 'skyforged_aegis';
 
 export const RECIPES = [
-  { id: 'copper_pick', name: 'Copper Pickaxe', cost: { copper: 6 }, desc: 'Cracks iron. Mining +50%.', gear: 'pick', tier: 1 },
-  { id: 'iron_pick', name: 'Iron Pickaxe', cost: { iron: 10, copper: 4 }, desc: 'Cracks sunstone and gold.', gear: 'pick', tier: 2 },
-  { id: 'gold_pick', name: 'Gold Pickaxe', cost: { gold: 12, iron: 6 }, desc: 'Cracks emberite and sky-crystal.', gear: 'pick', tier: 3 },
-  { id: 'iron_sword', name: 'Iron Sword', cost: { iron: 5, copper: 3 }, desc: 'Hits for 3. Two-hit mites.', gear: 'sword', tier: 1 },
-  { id: 'iron_armor', name: 'Iron Armor', cost: { iron: 8, gold: 4 }, desc: 'Soaks one point of every hit.', gear: 'armor', tier: 1 },
-  { id: 'anchor', name: 'Anchor Blocks x2', cost: { copper: 4, iron: 2 }, desc: 'Placed: freezes the crumbling rim.', give: { anchor: 2 } },
-  { id: 'planks', name: 'Bridge Planks x12', cost: { copper: 3 }, desc: 'Floating blocks. Build up to the sky.', give: { plank: 12 } },
-  { id: 'lantern', name: 'Crystal Lanterns x3', cost: { crystal: 1, copper: 4 }, desc: 'Warm light for the deep caves.', give: { lantern: 3 } },
-  { id: 'heart', name: 'Spare Heart', cost: { gold: 8, copper: 6 }, desc: 'One more life, up to four.', once: true, hearts: 1 },
-  { id: 'star_pick', name: 'Starforged Pickaxe', cost: { sunstone: 3, emberite: 3, crystal: 4 }, desc: 'Starforged piece 1 of 3.', star: 'pick' },
-  { id: 'star_sword', name: 'Starforged Sword', cost: { sunstone: 2, emberite: 2, crystal: 3 }, desc: 'Starforged piece 2 of 3.', star: 'sword' },
-  { id: 'star_armor', name: 'Starforged Armor', cost: { sunstone: 3, emberite: 2, crystal: 3 }, desc: 'Starforged piece 3 of 3.', star: 'armor' },
+  // ---------------------------------------------------------------- weapons
+  {
+    id: 'copper_blade',
+    name: 'Copper Blade',
+    kind: 'weapon',
+    cost: { copper: 8 },
+    damage: 13,
+    mining: 1.35,
+    blurb: 'A soft edge, but it bites. Mines faster than bare hands.',
+  },
+  {
+    id: 'iron_warhammer',
+    name: 'Iron Warhammer',
+    kind: 'weapon',
+    cost: { copper: 6, iron: 10 },
+    damage: 19,
+    mining: 1.6,
+    blurb: 'Heavy head, broad swing. Good against cave rock.',
+  },
+  {
+    id: 'gold_edge',
+    name: 'Gold Edge',
+    kind: 'weapon',
+    cost: { iron: 8, gold: 12 },
+    damage: 27,
+    mining: 1.85,
+    blurb: 'Cave gold takes a keen edge. Hits hard, mines harder.',
+  },
+  {
+    id: 'sunstone_cleaver',
+    name: 'Sunstone Cleaver',
+    kind: 'weapon',
+    cost: { gold: 8, sunstone: 4 },
+    damage: 36,
+    mining: 2.1,
+    blurb: 'The first mythical edge. Warm to the touch, even underground.',
+  },
+  {
+    id: 'emberite_maul',
+    name: 'Emberite Maul',
+    kind: 'weapon',
+    cost: { gold: 10, emberite: 4 },
+    damage: 46,
+    mining: 2.4,
+    blurb: 'Forged cool so it does not melt the handle. It smoulders.',
+  },
+  {
+    id: 'skycrystal_lance',
+    name: 'Sky-Crystal Lance',
+    kind: 'weapon',
+    cost: { iron: 10, skycrystal: 4 },
+    damage: 52,
+    mining: 2.55,
+    blurb: 'A shard of the sky on a shaft. Light as a rumour.',
+  },
+  // ---------------------------------------------------------------- armour
+  {
+    id: 'copper_vest',
+    name: 'Copper Vest',
+    kind: 'armor',
+    cost: { copper: 10 },
+    reduce: 0.12,
+    blurb: 'Beaten copper plates. Soaks a little of every hit.',
+  },
+  {
+    id: 'iron_plate',
+    name: 'Iron Plate',
+    kind: 'armor',
+    cost: { copper: 6, iron: 12 },
+    reduce: 0.2,
+    blurb: 'Cave-iron plate. Heavy, honest protection.',
+  },
+  {
+    id: 'gold_guard',
+    name: 'Gold Guard',
+    kind: 'armor',
+    cost: { iron: 8, gold: 14 },
+    reduce: 0.28,
+    blurb: 'Gold layered over iron. The heat of the deep holds it together.',
+  },
+  {
+    id: 'sunstone_aegis',
+    name: 'Sunstone Aegis',
+    kind: 'armor',
+    cost: { gold: 10, sunstone: 3 },
+    reduce: 0.34,
+    blurb: 'Sunstone scales that drink light and give it back.',
+  },
+  {
+    id: 'emberite_shell',
+    name: 'Emberite Shell',
+    kind: 'armor',
+    cost: { gold: 12, emberite: 3 },
+    reduce: 0.4,
+    blurb: 'Cooled emberite, hard as a kiln wall.',
+  },
+  {
+    id: 'skycrystal_mantle',
+    name: 'Sky-Crystal Mantle',
+    kind: 'armor',
+    cost: { iron: 12, skycrystal: 3 },
+    reduce: 0.45,
+    blurb: 'Sky-crystal woven into iron. You feel lighter wearing it.',
+  },
+  // ---------------------------------------------------------------- legendary
+  {
+    id: LEGENDARY_WEAPON,
+    name: 'Dawnforge Greatblade',
+    kind: 'legendary',
+    weapon: true,
+    cost: { sunstone: 8, emberite: 8, skycrystal: 6 },
+    damage: 85,
+    mining: 3.2,
+    blurb: 'Sunstone, emberite and sky-crystal folded into one edge. The set, part one.',
+  },
+  {
+    id: LEGENDARY_ARMOR,
+    name: 'Skyforged Aegis',
+    kind: 'legendary',
+    armor: true,
+    cost: { sunstone: 6, emberite: 6, skycrystal: 8 },
+    reduce: 0.58,
+    blurb: 'The matching shell. The set, part two. Forging both ends the hunt.',
+  },
 ];
 
-export function emptyInventory() {
-  return {
-    grass: 24, dirt: 8, stone: 6, wood: 4, plank: 6, anchor: 0, lantern: 0,
-    cobble: 0, copper: 0, iron: 0, sunstone: 0, gold: 0, emberite: 0, crystal: 0,
-  };
-}
-
-export function freshGear() {
-  return { pick: 0, sword: 0, armor: 0, star: { pick: false, sword: false, armor: false } };
-}
-
-export function canAfford(inv, cost) {
-  for (const key in cost) if ((inv[key] || 0) < cost[key]) return false;
-  return true;
-}
-
-export function costText(cost) {
-  return Object.keys(cost).map((k) => `${cost[k]} ${ORE_INFO[k].name}`).join(' · ');
-}
-
-export function craft(recipe, game) {
-  if (recipe.star && game.gear.star[recipe.star]) return { ok: false, msg: 'Already forged' };
-  if (recipe.gear && game.gear[recipe.gear] >= recipe.tier) return { ok: false, msg: 'Better gear already held' };
-  if (recipe.once && game.heartsCrafted) return { ok: false, msg: 'Already forged' };
-  if (!canAfford(game.inv, recipe.cost)) return { ok: false, msg: 'Not enough ores' };
-
-  for (const key in recipe.cost) game.inv[key] -= recipe.cost[key];
-
-  if (recipe.gear) game.gear[recipe.gear] = Math.max(game.gear[recipe.gear], recipe.tier);
-  if (recipe.star) {
-    game.gear.star[recipe.star] = true;
-    if (recipe.star === 'pick') game.gear.pick = 4;
-    if (recipe.star === 'sword') game.gear.sword = 2;
-    if (recipe.star === 'armor') game.gear.armor = 2;
+export class Forge {
+  constructor(player, hud, sfx) {
+    this.player = player;
+    this.hud = hud;
+    this.sfx = sfx;
+    this.forged = new Set();
+    this.onCrafted = null;
+    this.hud.onForgeCraft = (id) => this.craft(id);
   }
-  if (recipe.give) for (const key in recipe.give) game.inv[key] += recipe.give[key];
-  if (recipe.hearts) {
-    game.lives = Math.min(4, game.lives + 1);
-    game.maxLives = 4;
-    game.heartsCrafted = true;
-  }
-  game.score += 60;
-  const allStars = STAR_PIECES.every((p) => game.gear.star[p]);
-  return { ok: true, msg: `${recipe.name} forged`, allStars };
-}
 
-export function starCount(gear) {
-  return STAR_PIECES.filter((p) => gear.star[p]).length;
+  canAfford(recipe) {
+    for (const [ore, n] of Object.entries(recipe.cost)) {
+      if ((this.player.ores[ore] || 0) < n) return false;
+    }
+    return true;
+  }
+
+  view() {
+    return {
+      ores: this.player.ores,
+      gear: `${this.player.weaponName}  ·  ${this.player.armorName}`,
+      recipes: RECIPES.map((r) => ({
+        id: r.id,
+        name: r.name,
+        kind: r.kind,
+        blurb: r.blurb,
+        cost: r.cost,
+        forged: this.forged.has(r.id),
+        affordable: this.canAfford(r),
+      })),
+    };
+  }
+
+  refresh() {
+    if (!this.hud.forgeOpen()) return;
+    this.hud.showForge(this.view());
+  }
+
+  craft(id) {
+    const recipe = RECIPES.find((r) => r.id === id);
+    if (!recipe) return { ok: false, reason: 'unknown' };
+    if (this.forged.has(recipe.id)) return { ok: false, reason: 'forged' };
+    if (!this.canAfford(recipe)) {
+      this.sfx.deny();
+      return { ok: false, reason: 'ore' };
+    }
+    for (const [ore, n] of Object.entries(recipe.cost)) {
+      this.player.ores[ore] -= n;
+      if (this.player.ores[ore] < 0) this.player.ores[ore] = 0;
+    }
+    this.forged.add(recipe.id);
+
+    if (recipe.kind === 'weapon' || recipe.weapon) {
+      this.player.weaponName = recipe.name;
+      this.player.weaponDamage = recipe.damage;
+      this.player.weaponMining = recipe.mining;
+    }
+    if (recipe.kind === 'armor' || recipe.armor) {
+      this.player.armorName = recipe.name;
+      this.player.armorReduction = recipe.reduce;
+    }
+    this.player.heal(15);
+    this.sfx.forge();
+    if (this.onCrafted) this.onCrafted(recipe);
+    this.refresh();
+    return { ok: true, recipe };
+  }
+
+  legendaryComplete() {
+    return this.forged.has(LEGENDARY_WEAPON) && this.forged.has(LEGENDARY_ARMOR);
+  }
+
+  weaponRecipe() {
+    return RECIPES.find((r) => r.id === LEGENDARY_WEAPON);
+  }
+
+  armorRecipe() {
+    return RECIPES.find((r) => r.id === LEGENDARY_ARMOR);
+  }
 }

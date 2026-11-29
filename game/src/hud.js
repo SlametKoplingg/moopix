@@ -1,466 +1,379 @@
-// hud.js — the 2D overlay: the reference HUD (gravity, mined/placed, time,
-// deaths, hotbar), hearts, ores, the forge menu, and the title/win/lose screens.
+// hud.js - the DOM layer: crosshair, hotbar, counters, gravity indicator,
+// health, objective, toasts, the forge menu, the loading and win screens.
 
-import {
-  BLOCKS, HOTBAR, ORE_KEYS, ORE_INFO, MYTHIC_KEYS, PICKAXES, ZONES,
-} from './blocks.js';
-import { RECIPES, canAfford, costText, STAR_PIECES } from './forge.js';
-import { tileUV } from './atlas.js';
+import { BLOCKS, HOTBAR, ORE_LIST, ORES } from './blocks.js';
+import { buildAtlas, ATLAS_COLS, TILE_SIZE } from './atlas.js';
 
-const GOLD = '#ffd08a';
-const PARCH = '#f6ecd8';
-const CYAN = '#9beaff';
-
-function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
+const $ = (id) => document.getElementById(id);
 
 export class Hud {
-  constructor(canvas, atlas) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
-    this.atlas = atlas;
-    this.rects = {};
-    this.w = 1280;
-    this.h = 720;
-    this.dpr = 1;
+  constructor() {
+    this.el = {
+      hud: $('hud'),
+      crosshair: $('crosshair'),
+      minebar: $('minebar'),
+      mineFill: $('minebar-fill'),
+      hotbar: $('hotbar'),
+      hotbarName: $('hotbar-name'),
+      pack: $('pack'),
+      packCount: $('pack-count'),
+      time: $('stat-time'),
+      deaths: $('stat-deaths'),
+      mined: $('stat-mined'),
+      placed: $('stat-placed'),
+      gravity: $('gravity'),
+      gravityLabel: $('gravity-label'),
+      healthFill: $('health-fill'),
+      healthText: $('health-text'),
+      objWeapon: $('obj-weapon'),
+      objArmor: $('obj-armor'),
+      objMythic: $('obj-mythic'),
+      toast: $('toast'),
+      forge: $('forge'),
+      forgeList: $('forge-list'),
+      forgeOres: $('forge-ores'),
+      forgeClose: $('forge-close'),
+      forgeTitle: $('forge-title'),
+      loading: $('loading'),
+      loadingFill: $('loading-fill'),
+      loadingText: $('loading-text'),
+      win: $('win'),
+      winStats: $('win-stats'),
+      winClose: $('win-close'),
+      vignette: $('vignette'),
+      lockHint: $('lock-hint'),
+      hint: $('hint'),
+      placeError: $('place-error'),
+    };
+    this.slots = [];
+    this.packRows = new Map();
+    this.lastHotbarKey = '';
+    this.lastPackKey = '';
+    this.lastStats = '';
+    this.lastGravity = null;
+    this.lastHealth = -1;
+    this.toastTimer = 0;
+    this.onForgeCraft = null;
+    this.onForgeClose = null;
+    this.el.forgeClose.addEventListener('click', () => {
+      if (this.onForgeClose) this.onForgeClose();
+    });
+    this.buildHotbar();
+    this.buildPack();
   }
 
-  resize(w, h, dpr) {
-    this.w = w;
-    this.h = h;
-    this.dpr = dpr;
-    this.canvas.width = Math.round(w * dpr);
-    this.canvas.height = Math.round(h * dpr);
-    this.canvas.style.width = w + 'px';
-    this.canvas.style.height = h + 'px';
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // ------------------------------------------------------------ hotbar
+
+  buildHotbar() {
+    let atlas = null;
+    try {
+      atlas = buildAtlas();
+    } catch (err) {
+      atlas = null;
+    }
+    this.el.hotbar.innerHTML = '';
+    this.slots = HOTBAR.map((id, i) => {
+      const slot = document.createElement('button');
+      slot.className = 'slot';
+      slot.type = 'button';
+      slot.setAttribute('aria-label', BLOCKS[id].name);
+      const icon = document.createElement('canvas');
+      icon.width = 40;
+      icon.height = 40;
+      icon.className = 'slot-icon';
+      const ctx = icon.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+      if (atlas) {
+        const tile = BLOCKS[id].tiles[0];
+        const sx = (tile % ATLAS_COLS) * TILE_SIZE;
+        const sy = ((tile / ATLAS_COLS) | 0) * TILE_SIZE;
+        ctx.drawImage(atlas, sx, sy, TILE_SIZE, TILE_SIZE, 0, 0, 40, 40);
+      } else {
+        ctx.fillStyle = BLOCKS[id].color;
+        ctx.fillRect(0, 0, 40, 40);
+      }
+      const key = document.createElement('span');
+      key.className = 'slot-key';
+      key.textContent = String(i + 1);
+      const count = document.createElement('span');
+      count.className = 'slot-count';
+      count.textContent = '0';
+      slot.appendChild(icon);
+      slot.appendChild(key);
+      slot.appendChild(count);
+      slot.addEventListener('click', () => {
+        if (this.onSlotPick) this.onSlotPick(i);
+      });
+      this.el.hotbar.appendChild(slot);
+      return { slot, count };
+    });
   }
 
-  panel(x, y, w, h, a, border) {
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.fillStyle = `rgba(12,16,22,${a === undefined ? 0.62 : a})`;
-    roundRect(ctx, x, y, w, h, 10);
-    ctx.fill();
-    if (border !== false) {
-      ctx.strokeStyle = 'rgba(255,208,138,0.24)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-    }
-    ctx.restore();
+  setHotbar(blocks, selected) {
+    const key = HOTBAR.map((id) => blocks[id] || 0).join(',') + '|' + selected;
+    if (key === this.lastHotbarKey) return;
+    this.lastHotbarKey = key;
+    HOTBAR.forEach((id, i) => {
+      const s = this.slots[i];
+      if (!s) return;
+      s.count.textContent = String(blocks[id] || 0);
+      s.slot.classList.toggle('active', i === selected);
+      s.slot.classList.toggle('empty', (blocks[id] || 0) <= 0);
+    });
+    this.el.hotbarName.textContent = BLOCKS[HOTBAR[selected]].name;
   }
 
-  text(str, x, y, size, color, align, weight, glow) {
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.font = `${weight || 700} ${size}px "Trebuchet MS", "Segoe UI", sans-serif`;
-    ctx.textAlign = align || 'left';
-    ctx.textBaseline = 'alphabetic';
-    if (glow) {
-      ctx.shadowColor = glow;
-      ctx.shadowBlur = size * 0.55;
+  // ------------------------------------------------------------ pack
+
+  buildPack() {
+    this.el.pack.innerHTML = '';
+    for (const key of ORE_LIST) {
+      const ore = ORES[key];
+      const row = document.createElement('div');
+      row.className = 'ore-row' + (ore.mythic ? ' mythic' : '');
+      const sw = document.createElement('span');
+      sw.className = 'ore-swatch';
+      sw.style.background = ore.color;
+      sw.style.boxShadow = `0 0 6px ${ore.glow}`;
+      const name = document.createElement('span');
+      name.className = 'ore-name';
+      name.textContent = ore.name;
+      const num = document.createElement('span');
+      num.className = 'ore-num';
+      num.textContent = '0';
+      row.appendChild(sw);
+      row.appendChild(name);
+      row.appendChild(num);
+      this.el.pack.appendChild(row);
+      this.packRows.set(key, { row, num });
     }
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillText(str, x + 2, y + 2);
-    ctx.fillStyle = color;
-    ctx.fillText(str, x, y);
-    ctx.restore();
+    this.el.packCount = $('pack-total');
   }
 
-  icon(block, x, y, size) {
-    const ctx = this.ctx;
-    const t = tileUV(BLOCKS[block].tiles[1]);
-    if (this.atlas) {
-      ctx.drawImage(this.atlas, t.sx, t.sy, t.size, t.size, x, y, size, size);
-    } else {
-      ctx.fillStyle = BLOCKS[block].color;
-      ctx.fillRect(x, y, size, size);
+  setOres(ores) {
+    const key = ORE_LIST.map((k) => ores[k] || 0).join(',');
+    if (key === this.lastPackKey) return;
+    this.lastPackKey = key;
+    let total = 0;
+    for (const k of ORE_LIST) {
+      const n = ores[k] || 0;
+      total += n;
+      const r = this.packRows.get(k);
+      if (r) {
+        r.num.textContent = String(n);
+        r.row.classList.toggle('has', n > 0);
+      }
     }
+    if (this.el.packCount) this.el.packCount.textContent = String(total);
   }
 
-  heart(x, y, s, filled) {
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(x, y + s * 0.3);
-    ctx.bezierCurveTo(x, y, x - s * 0.5, y, x - s * 0.5, y + s * 0.3);
-    ctx.bezierCurveTo(x - s * 0.5, y + s * 0.62, x, y + s * 0.78, x, y + s);
-    ctx.bezierCurveTo(x, y + s * 0.78, x + s * 0.5, y + s * 0.62, x + s * 0.5, y + s * 0.3);
-    ctx.bezierCurveTo(x + s * 0.5, y, x, y, x, y + s * 0.3);
-    ctx.closePath();
-    ctx.fillStyle = filled ? '#ff4f5e' : 'rgba(40,20,24,0.7)';
-    if (filled) {
-      ctx.shadowColor = 'rgba(255,60,90,0.7)';
-      ctx.shadowBlur = 8;
-    }
-    ctx.fill();
-    ctx.strokeStyle = filled ? 'rgba(255,190,190,0.8)' : 'rgba(255,255,255,0.16)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.restore();
+  // ------------------------------------------------------------ stats
+
+  setStats(stats) {
+    const key = `${stats.time}|${stats.deaths}|${stats.mined}|${stats.placed}`;
+    if (key === this.lastStats) return;
+    this.lastStats = key;
+    this.el.time.textContent = stats.time;
+    this.el.deaths.textContent = String(stats.deaths);
+    this.el.mined.textContent = String(stats.mined);
+    this.el.placed.textContent = String(stats.placed);
   }
 
-  draw(g) {
-    const ctx = this.ctx;
-    ctx.clearRect(0, 0, this.w, this.h);
-    this.rects = {};
-    if (g.state === 'title') { this.title(g); return; }
-    this.playHud(g);
-    if (g.state === 'forge') this.forge(g);
-    if (g.state === 'over' || g.state === 'won') this.endScreen(g);
+  setGravity(up) {
+    if (this.lastGravity === up) return;
+    this.lastGravity = up;
+    this.el.gravity.classList.toggle('up', up);
+    this.el.gravityLabel.textContent = up ? 'GRAVITY UP' : 'GRAVITY DOWN';
+    this.el.gravity.setAttribute('title', up ? 'You fall upward. Shift dives.' : 'Normal gravity.');
   }
 
-  // ------------------------------------------------------------- play HUD --
-  playHud(g) {
-    const ctx = this.ctx;
-    const W = this.w;
-    const up = g.player.g < 0;
-    const gravLabel = up ? 'GRAVITY UP' : 'GRAVITY DOWN';
-    const gravColor = up ? CYAN : GOLD;
-
-    // top-left: the big gravity state
-    ctx.save();
-    const grad = ctx.createLinearGradient(0, 16, 0, 62);
-    grad.addColorStop(0, up ? '#e9ffff' : '#fff2d2');
-    grad.addColorStop(1, gravColor);
-    ctx.font = '900 42px "Trebuchet MS", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.shadowColor = up ? 'rgba(90,220,255,0.8)' : 'rgba(255,180,80,0.7)';
-    ctx.shadowBlur = 22;
-    ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    ctx.fillText(gravLabel, 27, 61);
-    ctx.fillStyle = grad;
-    ctx.fillText(gravLabel, 24, 58);
-    ctx.restore();
-
-    for (let i = 0; i < Math.max(g.maxLives, g.lives); i++) {
-      this.heart(44 + i * 34, 76, 24, i < g.lives);
-    }
-    const zone = ZONES[g.zone];
-    this.text(`${zone.name}  ·  DANGER ${'I'.repeat(zone.danger)}`, 24, 128, 15, 'rgba(246,236,216,0.82)');
-    this.text(`PICK  ${PICKAXES[g.gear.pick].name}`, 24, 150, 15, 'rgba(246,236,216,0.66)');
-    this.text(`SCORE  ${g.score}`, 24, 172, 17, GOLD);
-
-    // ore counts
-    let ox = 24;
-    const oy = 196;
-    for (const key of ORE_KEYS) {
-      const info = ORE_INFO[key];
-      ctx.fillStyle = info.color;
-      ctx.shadowColor = info.color;
-      ctx.shadowBlur = 8;
-      roundRect(ctx, ox, oy, 12, 12, 3);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-      this.text(String(g.inv[key] || 0), ox + 18, oy + 12, 16, 'rgba(246,236,216,0.9)');
-      ox += 62;
-    }
-
-    // top-center: mined / placed
-    this.text(`MINED ${g.mined}`, W / 2 - 130, 40, 26, PARCH, 'right', 700, 'rgba(0,0,0,0.6)');
-    this.text(`PLACED ${g.placed}`, W / 2 + 130, 40, 26, PARCH, 'left', 700, 'rgba(0,0,0,0.6)');
-
-    // top-right: time and deaths
-    const mm = Math.floor(g.runTime / 60);
-    const ss = String(Math.floor(g.runTime % 60)).padStart(2, '0');
-    this.text(`TIME ${mm}:${ss}`, W - 24, 40, 26, PARCH, 'right');
-    this.text(`DEATHS ${g.deaths}`, W - 24, 70, 26, PARCH, 'right');
-
-    // mythical slots (the Starforged Set)
-    const stars = STAR_PIECES.filter((p) => g.gear.star[p]).length;
-    this.text('STARFORGED SET', W - 24, 104, 13, 'rgba(246,236,216,0.6)', 'right');
-    for (let i = 0; i < MYTHIC_KEYS.length; i++) {
-      const key = MYTHIC_KEYS[i];
-      const x = W - 24 - 34 * (3 - i);
-      const have = (g.inv[key] || 0) > 0;
-      ctx.strokeStyle = have ? ORE_INFO[key].color : 'rgba(255,255,255,0.22)';
-      ctx.fillStyle = have ? ORE_INFO[key].color : 'rgba(255,255,255,0.06)';
-      roundRect(ctx, x, 112, 24, 24, 5);
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-    this.text(`${stars}/3`, W - 24, 156, 15, stars === 3 ? CYAN : 'rgba(246,236,216,0.6)', 'right');
-
-    // hotbar name + slots
-    const slot = 56, gap = 7;
-    const total = HOTBAR.length * slot + (HOTBAR.length - 1) * gap;
-    const bx = (W - total) / 2;
-    const by = this.h - slot - 26;
-    const entry = HOTBAR[g.hotbar];
-    this.text(entry.label.toUpperCase(), W / 2, by - 18, 34, '#ffffff', 'center', 800, 'rgba(0,0,0,0.85)');
-    for (let i = 0; i < HOTBAR.length; i++) {
-      const x = bx + i * (slot + gap);
-      const sel = i === g.hotbar;
-      ctx.save();
-      ctx.fillStyle = sel ? 'rgba(30,34,40,0.82)' : 'rgba(16,18,22,0.66)';
-      roundRect(ctx, x, by, slot, slot, 8);
-      ctx.fill();
-      ctx.strokeStyle = sel ? '#ffffff' : 'rgba(255,255,255,0.22)';
-      ctx.lineWidth = sel ? 3 : 1.5;
-      if (sel) { ctx.shadowColor = 'rgba(255,230,180,0.8)'; ctx.shadowBlur = 14; }
-      ctx.stroke();
-      ctx.restore();
-      this.icon(HOTBAR[i].block, x + 8, by + 8, slot - 16);
-      const count = g.inv[HOTBAR[i].inv] || 0;
-      this.text(String(count), x + slot - 6, by + slot - 5, 13, count > 0 ? '#ffffff' : '#ff8a7a', 'right');
-      this.text(String(i + 1), x + 5, by + 14, 12, 'rgba(255,255,255,0.45)');
-      this.rects['slot' + i] = { x, y: by, w: slot, h: slot };
-    }
-
-    if (g.nearForge) {
-      this.text('E  —  OPEN THE FORGE', W / 2, by - 58, 20, GOLD, 'center', 700, 'rgba(255,170,60,0.8)');
-    }
-    if (g.pouch) {
-      this.text('A pouch of ores is waiting where you fell', W / 2, 92, 16, '#ffb38a', 'center');
-    }
-
-    this.crosshair(g);
-    this.enemyBars(g);
-    this.popups(g);
-
-    // toasts
-    let ty = this.h - 190;
-    for (let i = g.toasts.length - 1; i >= 0; i--) {
-      const t = g.toasts[i];
-      ctx.globalAlpha = Math.min(1, t.life);
-      this.text(t.text, W / 2, ty, 18, t.color, 'center');
-      ty -= 26;
-    }
-    ctx.globalAlpha = 1;
-
-    if (g.benchText) {
-      this.text(g.benchText, W / 2, 130, 20, '#ffffff', 'center');
-    }
+  setHealth(hp, max) {
+    const pct = Math.max(0, Math.min(1, hp / max));
+    const key = Math.round(pct * 100);
+    if (key === this.lastHealth) return;
+    this.lastHealth = key;
+    this.el.healthFill.style.width = `${pct * 100}%`;
+    this.el.healthFill.classList.toggle('low', pct < 0.3);
+    this.el.healthText.textContent = `${Math.ceil(hp)} / ${max}`;
   }
 
-  crosshair(g) {
-    const ctx = this.ctx;
-    const x = this.w / 2, y = this.h / 2;
-    const active = g.target && (g.target.block || g.target.enemy);
-    const col = active ? '#fff6d8' : 'rgba(255,255,255,0.85)';
-    ctx.save();
-    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(x - 12, y); ctx.lineTo(x - 4, y);
-    ctx.moveTo(x + 4, y); ctx.lineTo(x + 12, y);
-    ctx.moveTo(x, y - 12); ctx.lineTo(x, y - 4);
-    ctx.moveTo(x, y + 4); ctx.lineTo(x, y + 12);
-    ctx.stroke();
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 2;
-    ctx.shadowColor = active ? '#ffd08a' : 'transparent';
-    ctx.shadowBlur = active ? 10 : 0;
-    ctx.stroke();
-    ctx.restore();
+  setMining(progress, active) {
+    if (!active || progress <= 0) {
+      this.el.minebar.classList.remove('on');
+      return;
+    }
+    this.el.minebar.classList.add('on');
+    this.el.mineFill.style.width = `${Math.min(1, progress) * 100}%`;
+  }
 
-    if (g.mining.progress > 0) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(255,225,150,0.95)';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(x, y, 24, -Math.PI / 2, -Math.PI / 2 + g.mining.progress * 6.283);
-      ctx.stroke();
-      ctx.restore();
+  setObjective(weapon, armor) {
+    this.el.objWeapon.classList.toggle('done', weapon.done);
+    this.el.objWeapon.querySelector('.obj-state').textContent = weapon.done ? 'FORGED' : 'not forged';
+    this.el.objArmor.classList.toggle('done', armor.done);
+    this.el.objArmor.querySelector('.obj-state').textContent = armor.done ? 'FORGED' : 'not forged';
+  }
+
+  setMythicCounts(ores) {
+    const key = 'sunstone,emberite,skycrystal'.split(',').map((k) => ores[k] || 0).join(',');
+    if (key === this.lastMythic) return;
+    this.lastMythic = key;
+    this.el.objMythic.innerHTML = '';
+    for (const k of ['sunstone', 'emberite', 'skycrystal']) {
+      const chip = document.createElement('span');
+      chip.className = 'mythic-chip';
+      chip.style.color = ORES[k].glow;
+      chip.textContent = `${ORES[k].name} ${ores[k] || 0}`;
+      this.el.objMythic.appendChild(chip);
     }
   }
 
-  enemyBars(g) {
-    const ctx = this.ctx;
-    for (const e of g.enemies) {
-      const p = g.renderer.project(e.x, e.y + 0.9, e.z);
-      if (!p || p.w > 90) continue;
-      const w = 46, h = 5;
-      const hp = Math.max(0, e.hp / e.maxHp);
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
-      roundRect(ctx, p.x - w / 2, p.y, w, h, 2);
-      ctx.fill();
-      ctx.fillStyle = hp > 0.5 ? '#7dff9a' : hp > 0.25 ? '#ffd05a' : '#ff5a5a';
-      roundRect(ctx, p.x - w / 2, p.y, w * hp, h, 2);
-      ctx.fill();
-      if (p.w < 24) this.text(e.def.name, p.x, p.y - 6, 11, 'rgba(255,255,255,0.8)', 'center');
+  setHint(text) {
+    if (this.el.hint.textContent !== text) this.el.hint.textContent = text;
+  }
+
+  toast(text, kind = '') {
+    const el = this.el.toast;
+    el.textContent = text;
+    el.className = 'show ' + kind;
+    this.toastTimer = 2.6;
+  }
+
+  showDeath(cause) {
+    const el = $('death');
+    if (!el) return;
+    const why = el.querySelector('.death-cause');
+    if (why) why.textContent = cause;
+    el.classList.remove('hidden');
+  }
+
+  hideDeath() {
+    const el = $('death');
+    if (el) el.classList.add('hidden');
+  }
+
+  flashDamage() {
+    const v = this.el.vignette;
+    v.classList.remove('flash');
+    void v.offsetWidth;
+    v.classList.add('flash');
+  }
+
+  placeError() {
+    const e = this.el.placeError;
+    e.classList.remove('show');
+    void e.offsetWidth;
+    e.classList.add('show');
+  }
+
+  tick(dt) {
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0) this.el.toast.classList.remove('show');
     }
   }
 
-  popups(g) {
-    for (let i = 0; i < g.popups.length; i++) {
-      const p = g.popups[i];
-      if (p.life <= 0) continue;
-      const s = g.renderer.project(p.x, p.y, p.z);
-      if (!s) continue;
-      this.ctx.globalAlpha = Math.min(1, p.life * 1.6);
-      this.text(p.text, s.x, s.y, p.size, p.color, 'center', 800, 'rgba(0,0,0,0.9)');
-      this.ctx.globalAlpha = 1;
-    }
+  // ------------------------------------------------------------ screens
+
+  setLoading(pct, text) {
+    this.el.loading.classList.remove('hidden');
+    this.el.loadingFill.style.width = `${Math.round(pct * 100)}%`;
+    if (text) this.el.loadingText.textContent = text;
   }
 
-  // ---------------------------------------------------------------- title --
-  title(g) {
-    const ctx = this.ctx;
-    const W = this.w, H = this.h;
-    ctx.save();
-    const vg = ctx.createLinearGradient(0, 0, 0, H);
-    vg.addColorStop(0, 'rgba(6,10,16,0.42)');
-    vg.addColorStop(0.55, 'rgba(6,10,16,0.10)');
-    vg.addColorStop(1, 'rgba(6,10,16,0.70)');
-    ctx.fillStyle = vg;
-    ctx.fillRect(0, 0, W, H);
-    ctx.restore();
+  hideLoading() {
+    this.el.loading.classList.add('hidden');
+  }
 
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.font = '900 128px "Trebuchet MS", sans-serif';
-    ctx.shadowColor = 'rgba(255,170,60,0.85)';
-    ctx.shadowBlur = 46;
-    const lg = ctx.createLinearGradient(0, H * 0.12, 0, H * 0.30);
-    lg.addColorStop(0, '#fff6dd');
-    lg.addColorStop(0.55, '#ffcf7a');
-    lg.addColorStop(1, '#e08a35');
-    ctx.fillStyle = lg;
-    ctx.fillText('moopix', W / 2, H * 0.245);
-    ctx.restore();
-    this.text('MINE THE ISLES  ·  FORGE THE STAR  ·  FALL UPWARD', W / 2, H * 0.30, 17, 'rgba(246,236,216,0.86)', 'center', 700, 'rgba(0,0,0,0.8)');
+  showLockHint(show) {
+    this.el.lockHint.classList.toggle('hidden', !show);
+  }
 
-    const bw = 260, bh = 62, bx = (W - bw) / 2, by = H * 0.36;
-    ctx.save();
-    ctx.fillStyle = 'rgba(255,196,110,0.96)';
-    roundRect(ctx, bx, by, bw, bh, 31);
-    ctx.shadowColor = 'rgba(255,170,60,0.9)';
-    ctx.shadowBlur = 30;
-    ctx.fill();
-    ctx.restore();
-    this.text('START', W / 2, by + 42, 30, '#2a1a08', 'center', 900);
-    this.rects.start = { x: bx, y: by, w: bw, h: bh };
-
-    const cy = H * 0.50;
-    this.panel(W / 2 - 360, cy, 720, 196, 0.5);
-    const rows = [
-      ['MOVE', 'W A S D  /  ARROWS'],
-      ['JUMP', 'SPACE'],
-      ['LOOK', 'MOUSE  (CLICK TO LOCK, ESC FREES)'],
-      ['MINE / ATTACK', 'HOLD LEFT MOUSE'],
-      ['PLACE', 'RIGHT MOUSE'],
-      ['HOTBAR', '1 — 7   ·   WHEEL = ZOOM'],
-      ['FORGE', 'E  (STAND AT THE FORGE)'],
-      ['RESTART', 'R'],
+  showForge(view) {
+    this.el.forge.classList.remove('hidden');
+    this.el.forgeList.innerHTML = '';
+    this.el.forgeOres.innerHTML = '';
+    const gear = $('forge-gear');
+    if (gear) {
+      gear.innerHTML = `Wielding <b>${view.gear.split('  ·  ')[0] || 'Bare Hands'}</b> · wearing <b>${view.gear.split('  ·  ')[1] || 'None'}</b>`;
+    }
+    for (const k of ORE_LIST) {
+      const chip = document.createElement('span');
+      chip.className = 'forge-ore' + (ORES[k].mythic ? ' mythic' : '');
+      chip.innerHTML = `<i style="background:${ORES[k].color}"></i>${ORES[k].name} <b>${view.ores[k] || 0}</b>`;
+      this.el.forgeOres.appendChild(chip);
+    }
+    const groups = [
+      ['weapon', 'Weapons'],
+      ['armor', 'Armour'],
+      ['legendary', 'Legendary'],
     ];
-    for (let i = 0; i < rows.length; i++) {
-      const col = i % 2;
-      const row = Math.floor(i / 2);
-      const x = W / 2 - 336 + col * 356;
-      const y = cy + 46 + row * 38;
-      this.text(rows[i][0], x, y, 14, 'rgba(255,208,138,0.9)');
-      this.text(rows[i][1], x, y + 19, 13, 'rgba(246,236,216,0.72)', 'left', 500);
+    for (const [kind, title] of groups) {
+      const list = view.recipes.filter((r) => r.kind === kind);
+      if (list.length === 0) continue;
+      const head = document.createElement('div');
+      head.className = 'forge-group';
+      head.textContent = title;
+      this.el.forgeList.appendChild(head);
+      for (const r of list) {
+        const row = document.createElement('div');
+        row.className = 'recipe' + (r.forged ? ' forged' : '') + (r.kind === 'legendary' ? ' legendary' : '');
+        const info = document.createElement('div');
+        info.className = 'recipe-info';
+        const name = document.createElement('div');
+        name.className = 'recipe-name';
+        name.textContent = r.name;
+        const blurb = document.createElement('div');
+        blurb.className = 'recipe-blurb';
+        blurb.textContent = r.blurb;
+        info.appendChild(name);
+        info.appendChild(blurb);
+        const cost = document.createElement('div');
+        cost.className = 'recipe-cost';
+        for (const [k, n] of Object.entries(r.cost)) {
+          const chip = document.createElement('span');
+          chip.className = 'cost' + ((view.ores[k] || 0) >= n ? ' ok' : '');
+          chip.innerHTML = `<i style="background:${ORES[k].color}"></i>${n}`;
+          cost.appendChild(chip);
+        }
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'craft-btn';
+        btn.textContent = r.forged ? 'FORGED' : r.affordable ? 'FORGE' : 'NEED ORE';
+        btn.disabled = r.forged || !r.affordable;
+        btn.addEventListener('click', () => {
+          if (this.onForgeCraft) this.onForgeCraft(r.id);
+        });
+        row.appendChild(info);
+        row.appendChild(cost);
+        row.appendChild(btn);
+        this.el.forgeList.appendChild(row);
+      }
     }
-    this.text('Dig down for gold and emberite. Build up past the flip line and the sky',
-      W / 2, H - 76, 15, 'rgba(246,236,216,0.62)', 'center', 500);
-    this.text('takes you: gravity turns, the isles hang upside down, their rims crumble.',
-      W / 2, H - 56, 15, 'rgba(246,236,216,0.62)', 'center', 500);
-    this.text('Forge all three Starforged pieces to win.', W / 2, H - 32, 15, GOLD, 'center');
   }
 
-  // ---------------------------------------------------------------- forge --
-  forge(g) {
-    const ctx = this.ctx;
-    const W = this.w, H = this.h;
-    ctx.save();
-    ctx.fillStyle = 'rgba(6,9,13,0.72)';
-    ctx.fillRect(0, 0, W, H);
-    ctx.restore();
-
-    const pw = 880, ph = Math.min(H - 40, 592);
-    const px = (W - pw) / 2, py = (H - ph) / 2;
-    this.panel(px, py, pw, ph, 0.9);
-    this.text('THE FORGE', px + 28, py + 50, 32, GOLD, 'left', 800, 'rgba(255,150,40,0.8)');
-    this.text('E / ESC to leave', px + pw - 28, py + 44, 14, 'rgba(246,236,216,0.6)', 'right');
-
-    let ox = px + 28;
-    for (const key of ORE_KEYS) {
-      const info = ORE_INFO[key];
-      ctx.fillStyle = info.color;
-      roundRect(ctx, ox, py + 66, 12, 12, 3);
-      ctx.fill();
-      this.text(`${info.name} ${g.inv[key] || 0}`, ox + 18, py + 78, 13, 'rgba(246,236,216,0.86)');
-      ox += 138;
-    }
-
-    const cols = 3, cw = (pw - 56 - (cols - 1) * 14) / cols, ch = 96;
-    for (let i = 0; i < RECIPES.length; i++) {
-      const r = RECIPES[i];
-      const col = i % cols, row = Math.floor(i / cols);
-      const x = px + 28 + col * (cw + 14);
-      const y = py + 104 + row * (ch + 12);
-      const owned = (r.star && g.gear.star[r.star])
-        || (r.gear && g.gear[r.gear] >= r.tier) || (r.once && g.heartsCrafted);
-      const afford = !owned && canAfford(g.inv, r.cost);
-      ctx.save();
-      ctx.fillStyle = owned ? 'rgba(60,110,80,0.30)' : afford ? 'rgba(255,190,110,0.13)' : 'rgba(255,255,255,0.045)';
-      roundRect(ctx, x, y, cw, ch, 8);
-      ctx.fill();
-      ctx.strokeStyle = owned ? 'rgba(140,255,190,0.5)' : afford ? 'rgba(255,208,138,0.65)' : 'rgba(255,255,255,0.13)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.restore();
-      this.text(r.name, x + 12, y + 26, 15, owned ? '#a9ffd0' : afford ? '#fff2d2' : 'rgba(246,236,216,0.6)');
-      this.text(r.desc, x + 12, y + 46, 11, 'rgba(246,236,216,0.5)', 'left', 500);
-      this.text(costText(r.cost), x + 12, y + 68, 11, afford ? GOLD : '#ff9a8a', 'left', 600);
-      this.text(owned ? 'FORGED' : afford ? 'CLICK TO FORGE' : 'NEED MORE ORES',
-        x + 12, y + 87, 11, owned ? '#a9ffd0' : afford ? '#ffffff' : 'rgba(255,255,255,0.35)', 'left', 700);
-      this.rects['recipe' + i] = { x, y, w: cw, h: ch };
-    }
-
-    // footer sits clear of the last card row
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255,208,138,0.18)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(px + 24, py + ph - 44);
-    ctx.lineTo(px + pw - 24, py + ph - 44);
-    ctx.stroke();
-    ctx.restore();
-    const stars = STAR_PIECES.filter((p) => g.gear.star[p]).length;
-    this.text(`STARFORGED SET  ${stars}/3`, px + pw - 28, py + ph - 18, 18, stars === 3 ? CYAN : GOLD, 'right', 800);
-    this.text('Sunstone · Emberite · Sky-Crystal — one piece from each world', px + 28, py + ph - 19, 13, 'rgba(246,236,216,0.55)', 'left', 500);
+  hideForge() {
+    this.el.forge.classList.add('hidden');
   }
 
-  // ----------------------------------------------------------- end screens --
-  endScreen(g) {
-    const ctx = this.ctx;
-    const W = this.w, H = this.h;
-    const won = g.state === 'won';
-    ctx.save();
-    const vg = ctx.createRadialGradient(W / 2, H / 2, 60, W / 2, H / 2, W * 0.7);
-    vg.addColorStop(0, won ? 'rgba(20,40,50,0.72)' : 'rgba(40,10,10,0.72)');
-    vg.addColorStop(1, 'rgba(4,6,10,0.94)');
-    ctx.fillStyle = vg;
-    ctx.fillRect(0, 0, W, H);
-    ctx.restore();
+  forgeOpen() {
+    return !this.el.forge.classList.contains('hidden');
+  }
 
-    this.text(won ? 'THE STARFORGED SET' : 'THE ISLES TOOK YOU', W / 2, H * 0.30, 54,
-      won ? CYAN : '#ff8a7a', 'center', 900, won ? 'rgba(90,220,255,0.8)' : 'rgba(255,80,80,0.7)');
-    this.text(won ? 'Pickaxe, sword and armor — all three mythical ores, one legend.'
-      : `You fell with ${g.deaths} death${g.deaths === 1 ? '' : 's'} on the clock.`,
-      W / 2, H * 0.30 + 40, 18, 'rgba(246,236,216,0.82)', 'center', 500);
-    this.text(`SCORE ${g.score}   ·   MINED ${g.mined}   ·   TIME ${Math.floor(g.runTime / 60)}:${String(Math.floor(g.runTime % 60)).padStart(2, '0')}`,
-      W / 2, H * 0.46, 20, GOLD, 'center');
+  showWin(stats) {
+    this.el.win.classList.remove('hidden');
+    this.el.winStats.innerHTML = `
+      <div><span>Time</span><b>${stats.time}</b></div>
+      <div><span>Deaths</span><b>${stats.deaths}</b></div>
+      <div><span>Blocks mined</span><b>${stats.mined}</b></div>
+      <div><span>Blocks placed</span><b>${stats.placed}</b></div>
+      <div><span>Creatures slain</span><b>${stats.kills}</b></div>`;
+  }
 
-    const bw = 240, bh = 58, bx = (W - bw) / 2, by = H * 0.54;
-    ctx.save();
-    ctx.fillStyle = won ? 'rgba(140,240,255,0.95)' : 'rgba(255,196,110,0.95)';
-    roundRect(ctx, bx, by, bw, bh, 29);
-    ctx.shadowColor = won ? 'rgba(90,220,255,0.9)' : 'rgba(255,170,60,0.9)';
-    ctx.shadowBlur = 26;
-    ctx.fill();
-    ctx.restore();
-    this.text('RESTART  (R)', W / 2, by + 38, 24, '#20160a', 'center', 900);
-    this.rects.restart = { x: bx, y: by, w: bw, h: bh };
+  hideWin() {
+    this.el.win.classList.add('hidden');
+  }
+
+  winOpen() {
+    return !this.el.win.classList.contains('hidden');
   }
 }

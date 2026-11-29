@@ -1,36 +1,63 @@
-// main.ts — publish the entry. It copies game/ and screenshots/ from this
-// repository into the output directory and records dossier.json with the kit's
-// own buildDossier, so the file the scorer rebuilds matches byte for byte.
+// main.ts - `node main.ts` serves moopix on http://localhost:5173.
 //
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-//   node serve.ts            # play it at http://localhost:8080
+// Flags:
+//   --dossier   also write dossier.json from game/ and screenshots/
+// Env:
+//   PORT        port to bind (default 5173)
+//   HOST        interface to bind (default 127.0.0.1)
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDossier } from './vendor/makefun-game.ts';
+import { startServer } from './serve.ts';
 
-const repo = fileURLToPath(new URL('.', import.meta.url));
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const shots = join(repo, 'screenshots');
+const ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 
-mkdirSync(outDir, { recursive: true });
-cpSync(join(repo, 'game'), join(outDir, 'game'), { recursive: true });
-mkdirSync(join(outDir, 'screenshots'), { recursive: true });
-if (existsSync(shots)) {
-  cpSync(shots, join(outDir, 'screenshots'), { recursive: true });
+const port = Number(process.env.PORT ?? 5173);
+const host = process.env.HOST ?? '127.0.0.1';
+
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  console.error(`main: PORT must be a port number, not ${process.env.PORT}`);
+  process.exit(1);
 }
 
-// The same ceilings the scorer applies when it reads the entry back.
-writeFileSync(
-  join(outDir, 'dossier.json'),
-  buildDossier(outDir, {
-    text_max_bytes: 163840,
-    screenshots: { max: 4, max_bytes: 262144 },
-    game_max_files: 993,
-    game_max_bytes: 50331648,
-    game_path_max_bytes: 1000,
-  }),
-);
+const running = await startServer({ port, host, root: ROOT, quiet: false });
 
-console.log(`entry written to ${outDir}`);
+console.log('');
+console.log('  moopix');
+console.log(`  http://${host}:${running.port}`);
+console.log('  ctrl-c to stop');
+console.log('');
+
+if (process.argv.includes('--dossier')) {
+  try {
+    const { buildDossier } = await import('./vendor/makefun-game.ts');
+    const bytes = buildDossier(ROOT, {
+      text_max_bytes: 163840,
+      screenshots: { max: 4, max_bytes: 262144 },
+      game_max_files: 993,
+      game_max_bytes: 50331648,
+      game_path_max_bytes: 1000,
+    });
+    writeFileSync(resolve(ROOT, 'dossier.json'), bytes);
+    console.log(`dossier.json written (${bytes.byteLength} bytes)`);
+  } catch (err) {
+    console.error(`dossier: ${(err as Error).message}`);
+  }
+}
+
+let closing = false;
+const shutdown = async (signal: string) => {
+  if (closing) return;
+  closing = true;
+  console.log(`\n${signal}: closing server`);
+  try {
+    await running.close();
+  } catch (err) {
+    console.error((err as Error).message);
+  }
+  process.exit(0);
+};
+
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));

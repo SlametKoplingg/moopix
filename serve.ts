@@ -1,22 +1,19 @@
-// serve.ts — serve game/ for play-testing.
-//   node serve.ts [--port 8080] [--host 127.0.0.1]
-// It never serves anything outside game/ and disables caching while testing.
+// serve.ts - a tiny static server for the game. Node standard library only.
+//
+//   /                       game/index.html
+//   /src/*.js               game/src/*.js
+//   /game/*                 game/*
+//   /vendor/makefun-game.ts vendor/makefun-game.ts
+//
+// It binds localhost by default and sets no-store so a reload always shows the
+// file you just edited.
 
-import { createReadStream, statSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(fileURLToPath(new URL('./game', import.meta.url)));
-
-const argv = process.argv.slice(2);
-const flag = (name, fallback) => {
-  const at = argv.indexOf(name);
-  return at >= 0 && argv[at + 1] ? argv[at + 1] : fallback;
-};
-const parsedPort = Number(flag('--port', '8080'));
-const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort < 65536 ? parsedPort : 8080;
-const host = flag('--host', '127.0.0.1');
+const ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -24,50 +21,119 @@ const MIME: Record<string, string> = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.ts': 'text/plain; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
-  '.wav': 'audio/wav',
-  '.mp3': 'audio/mpeg',
-  '.ogg': 'audio/ogg',
-  '.wasm': 'application/wasm',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.woff2': 'font/woff2',
 };
 
-const server = createServer((req, res) => {
+export interface ServerOptions {
+  port?: number;
+  host?: string;
+  root?: string;
+  quiet?: boolean;
+}
+
+export interface RunningServer {
+  server: Server;
+  url: string;
+  port: number;
+  host: string;
+  close: () => Promise<void>;
+}
+
+/** Maps a URL pathname to a file inside the project, or null when it is not served. */
+function resolvePath(rawPath: string, root: string): string | null {
   let pathname: string;
   try {
-    pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
+    pathname = decodeURIComponent(rawPath.split('?')[0]!.split('#')[0]!);
   } catch {
-    res.writeHead(400).end('bad request');
-    return;
+    return null;
   }
-  if (pathname.endsWith('/')) pathname += 'index.html';
+  if (pathname === '/' || pathname === '') pathname = '/index.html';
+  if (pathname === '/vendor/makefun-game.ts') return join(root, 'vendor', 'makefun-game.ts');
 
-  const file = resolve(join(root, normalize(pathname)));
-  if (file !== root && !file.startsWith(root + sep)) {
-    res.writeHead(403).end('forbidden');
-    return;
-  }
+  let relative: string;
+  if (pathname.startsWith('/game/')) relative = pathname.slice('/game/'.length);
+  else relative = pathname.slice(1);
 
-  let size: number;
-  try {
-    const info = statSync(file);
-    if (!info.isFile()) throw new Error('not a file');
-    size = info.size;
-  } catch {
-    res.writeHead(404).end('not found');
-    return;
-  }
+  const normalized = normalize(relative);
+  if (normalized.startsWith('..') || normalized.includes(`..${sep}`)) return null;
+  if (normalized.includes('\0')) return null;
 
-  res.writeHead(200, {
-    'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
-    'content-length': size,
-    'cache-control': 'no-store',
+  // bare paths are game files, unless they point at a real top-level file
+  const gameFile = join(root, 'game', normalized);
+  if (pathname.startsWith('/game/')) return gameFile;
+  if (relative === 'index.html' || relative.startsWith('src/')) return gameFile;
+  return gameFile;
+}
+
+export function createStaticServer(options: ServerOptions = {}): RunningServer {
+  const root = options.root ? resolve(options.root) : ROOT;
+  const host = options.host ?? '127.0.0.1';
+  const port = options.port ?? 5173;
+
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow: 'GET, HEAD' });
+      res.end('method not allowed\n');
+      return;
+    }
+    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    const file = resolvePath(url.pathname, root);
+    if (file === null) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('forbidden\n');
+      return;
+    }
+    try {
+      const info = await stat(file);
+      if (!info.isFile()) throw new Error('not a file');
+      const body = await readFile(file);
+      const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream';
+      res.writeHead(200, {
+        'content-type': type,
+        'content-length': body.byteLength,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      if (req.method === 'HEAD') res.end();
+      else res.end(body);
+    } catch {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('not found\n');
+    }
   });
-  createReadStream(file).pipe(res);
-});
 
-server.listen(port, host, () => {
-  console.log(`moopix is at http://${host}:${port}`);
-});
+  return {
+    server,
+    host,
+    port,
+    url: `http://${host}:${port}`,
+    close: () =>
+      new Promise<void>((done, fail) => {
+        server.close((err) => (err ? fail(err) : done()));
+      }),
+  };
+}
+
+export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
+  const running = createStaticServer(options);
+  await new Promise<void>((done, fail) => {
+    running.server.once('error', fail);
+    running.server.listen(running.port, running.host, () => {
+      running.server.off('error', fail);
+      done();
+    });
+  });
+  const address = running.server.address();
+  if (address && typeof address === 'object') running.port = address.port;
+  running.url = `http://${running.host}:${running.port}`;
+  return running;
+}
