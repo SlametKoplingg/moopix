@@ -4,6 +4,7 @@
 // particles, and a wireframe outline around whatever you are looking at.
 
 import { buildAtlas, tileUV } from './atlas.js';
+import { fxOn } from './fx.js';
 import { BLOCKS, isOpaque, isCross, blockOf } from './blocks.js';
 import { CHUNK, CHUNKS_X, CHUNKS_Z, WX, WY, WZ, SKY_LINE } from './world.js';
 
@@ -148,6 +149,8 @@ uniform float uAmbient;
 uniform vec3 uFog;
 uniform float uFogNear;
 uniform float uFogFar;
+uniform float uFxFog;
+uniform float uFxGlow;
 out vec4 outColor;
 void main() {
   vec4 tex = texture(uAtlas, vUV);
@@ -157,9 +160,13 @@ void main() {
   lamp = lamp * lamp * (1.0 - vEmit * 0.55);
   float lit = vLight * (uAmbient * 0.85 + 0.12) + lamp * 0.95;
   vec3 col = tex.rgb * lit;
-  col += tex.rgb * vEmit * 1.7;
+  col += tex.rgb * vEmit * mix(1.7, 3.4, uFxGlow);
+  float sunlit = smoothstep(0.62, 0.98, vLight) * uFxGlow;
+  col = mix(col, col * vec3(1.16, 1.0, 0.78), sunlit * 0.85);
   float fog = smoothstep(uFogNear, uFogFar, d);
   col = mix(col, uFog, fog);
+  float haze = smoothstep(uFogNear * 0.3, uFogFar * 0.8, d) * 0.55 * uFxFog;
+  col = mix(col, vec3(0.95, 0.70, 0.46), haze);
   outColor = vec4(col, 1.0);
 }`;
 
@@ -216,6 +223,103 @@ void main() {
     col += vec3(0.42, 0.34, 0.62) * band * uStars;
   }
   outColor = vec4(col, 1.0);
+}`;
+
+const SUNSET_VS = `#version 300 es
+precision highp float;
+uniform vec3 uForward;
+uniform vec3 uRight;
+uniform vec3 uUp;
+uniform float uAspect;
+uniform float uTan;
+out vec3 vDir;
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+  vDir = normalize(uForward + uRight * (p.x * uAspect * uTan) + uUp * (p.y * uTan));
+  gl_Position = vec4(p, 0.9999, 1.0);
+}`;
+
+const SUNSET_FS = `#version 300 es
+precision highp float;
+in vec3 vDir;
+uniform vec3 uSunDir;
+out vec4 outColor;
+void main() {
+  vec3 dir = normalize(vDir);
+  float h = clamp(dir.y, 0.0, 1.0);
+  vec3 col = mix(vec3(1.0, 0.34, 0.10), vec3(0.95, 0.36, 0.62), smoothstep(0.0, 0.30, h));
+  col = mix(col, vec3(0.12, 0.28, 0.72), smoothstep(0.12, 0.45, h));
+  col += vec3(1.0, 0.72, 0.38) * pow(max(dot(dir, uSunDir), 0.0), 64.0);
+  outColor = vec4(col, 1.0);
+}`;
+
+const CLOUD_VS = `#version 300 es
+precision highp float;
+uniform vec3 uForward;
+uniform vec3 uRight;
+uniform vec3 uUp;
+uniform float uAspect;
+uniform float uTan;
+out vec3 vDir;
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+  vDir = normalize(uForward + uRight * (p.x * uAspect * uTan) + uUp * (p.y * uTan));
+  gl_Position = vec4(p, 0.9998, 1.0);
+}`;
+
+const CLOUD_FS = `#version 300 es
+precision highp float;
+in vec3 vDir;
+uniform sampler2D uClouds;
+uniform float uTime;
+uniform vec3 uTint;
+uniform float uOpacity;
+out vec4 outColor;
+void main() {
+  vec3 dir = normalize(vDir);
+  float up = dir.y;
+  if (up <= 0.02) discard;
+  // project the view direction onto a drifting sky plane
+  vec2 uv = dir.xz / max(up, 0.16);
+  uv = uv * 0.34 + vec2(uTime * 0.0035, uTime * 0.0016);
+  vec4 a = texture(uClouds, uv);
+  vec4 b = texture(uClouds, uv * 0.45 + vec2(uTime * 0.0012, -uTime * 0.0009) + 0.37);
+  float density = smoothstep(0.18, 0.85, a.a * 0.72 + b.a * 0.55);
+  density *= smoothstep(0.03, 0.22, up);
+  if (density <= 0.001) discard;
+  outColor = vec4(uTint, density * uOpacity);
+}`;
+
+const GLOW_VS = `#version 300 es
+precision highp float;
+uniform mat4 uVP;
+uniform vec3 uCam;
+uniform vec3 uSunDir;
+uniform float uAspect;
+uniform float uSize;
+out vec2 vLocal;
+void main() {
+  vec3 center = uCam + uSunDir * 120.0;
+  vec4 clip = uVP * vec4(center, 1.0);
+  vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1)) * 2.0 - 1.0;
+  clip.xy += c * uSize * clip.w * vec2(1.0 / uAspect, 1.0);
+  gl_Position = clip;
+  vLocal = c;
+}`;
+
+const GLOW_FS = `#version 300 es
+precision highp float;
+in vec2 vLocal;
+uniform vec3 uColor;
+uniform float uIntensity;
+out vec4 outColor;
+void main() {
+  float d = length(vLocal);
+  if (d >= 1.0) discard;
+  float halo = pow(1.0 - d, 2.1);
+  float core = pow(1.0 - d, 22.0) * 2.5;
+  float a = (halo * 0.46 + core) * uIntensity;
+  outColor = vec4(uColor * a, a);
 }`;
 
 const SOLID_VS = `#version 300 es
@@ -294,33 +398,73 @@ void main() {
 
 // ---------------------------------------------------------------- helpers
 
-function compile(gl, type, src) {
+// The last program that compiled and linked. Shader failures fall back to it
+// instead of throwing, so a bad polish effect can never take the page down.
+let lastWorkingProgram = null;
+
+function recordGlError(kind, name, log) {
+  const entry = { kind, name, log: log || '(no info log)', time: Date.now() };
+  if (typeof window !== 'undefined') {
+    if (!Array.isArray(window.__glErrors)) window.__glErrors = [];
+    window.__glErrors.push(entry);
+  }
+  console.error(`[gl] ${kind} failed: ${name}\n${entry.log}`);
+}
+
+function compileShader(gl, type, src, name) {
   const sh = gl.createShader(type);
+  if (!sh) {
+    recordGlError('shader', name, 'createShader returned null');
+    return null;
+  }
   gl.shaderSource(sh, src);
   gl.compileShader(sh);
   if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
     const log = gl.getShaderInfoLog(sh);
     gl.deleteShader(sh);
-    throw new Error('shader: ' + log);
+    recordGlError('shader', name, log);
+    return null;
   }
   return sh;
 }
 
-function program(gl, vs, fs) {
-  const p = gl.createProgram();
-  const v = compile(gl, gl.VERTEX_SHADER, vs);
-  const f = compile(gl, gl.FRAGMENT_SHADER, fs);
-  gl.attachShader(p, v);
-  gl.attachShader(p, f);
-  gl.linkProgram(p);
-  gl.deleteShader(v);
-  gl.deleteShader(f);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-    const log = gl.getProgramInfoLog(p);
-    gl.deleteProgram(p);
-    throw new Error('program: ' + log);
+/**
+ * Compiles and links a program, logging every failure to window.__glErrors and
+ * console. Returns the previous working program when this one fails, or null
+ * when there has never been a working program.
+ */
+function program(gl, vs, fs, name = 'program') {
+  const v = compileShader(gl, gl.VERTEX_SHADER, vs, `${name}.vert`);
+  const f = compileShader(gl, gl.FRAGMENT_SHADER, fs, `${name}.frag`);
+  let p = null;
+  if (v && f) {
+    p = gl.createProgram();
+    if (!p) {
+      recordGlError('program', name, 'createProgram returned null');
+    } else {
+      gl.attachShader(p, v);
+      gl.attachShader(p, f);
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(p);
+        gl.deleteProgram(p);
+        recordGlError('program', name, log);
+        p = null;
+      }
+    }
   }
-  return p;
+  if (v) gl.deleteShader(v);
+  if (f) gl.deleteShader(f);
+  if (p) {
+    lastWorkingProgram = p;
+    return p;
+  }
+  if (lastWorkingProgram) {
+    console.warn(`[gl] ${name}: using the previous working program`);
+    return lastWorkingProgram;
+  }
+  console.warn(`[gl] ${name}: no previous working program to fall back to`);
+  return null;
 }
 
 function locations(gl, p, names) {
@@ -365,22 +509,30 @@ export class Renderer {
     this.solidVerts = new Float32Array(6 * 6 * 7 * 64);
     this.solidCount = 0;
     this.bursts = [];
+    this.cloudState = 'idle';
+    this.cloudTex = null;
     this.ready = false;
   }
 
   init() {
     const gl = this.gl;
-    this.pTerrain = program(gl, TERRAIN_VS, TERRAIN_FS);
-    this.pSky = program(gl, SKY_VS, SKY_FS);
-    this.pSolid = program(gl, SOLID_VS, SOLID_FS);
-    this.pLine = program(gl, LINE_VS, LINE_FS);
-    this.pDust = program(gl, DUST_VS, DUST_FS);
+    this.pTerrain = program(gl, TERRAIN_VS, TERRAIN_FS, 'terrain');
+    this.pSky = program(gl, SKY_VS, SKY_FS, 'sky');
+    this.pSunset = program(gl, SUNSET_VS, SUNSET_FS, 'sunset');
+    this.pClouds = program(gl, CLOUD_VS, CLOUD_FS, 'clouds');
+    this.pGlow = program(gl, GLOW_VS, GLOW_FS, 'glow');
+    this.pSolid = program(gl, SOLID_VS, SOLID_FS, 'solid');
+    this.pLine = program(gl, LINE_VS, LINE_FS, 'line');
+    this.pDust = program(gl, DUST_VS, DUST_FS, 'dust');
 
-    this.uTerrain = locations(gl, this.pTerrain, ['uVP', 'uCam', 'uAtlas', 'uAmbient', 'uFog', 'uFogNear', 'uFogFar']);
-    this.uSky = locations(gl, this.pSky, ['uForward', 'uRight', 'uUp', 'uAspect', 'uTan', 'uZenith', 'uHorizon', 'uSunDir', 'uSunColor', 'uStars', 'uTime']);
-    this.uSolid = locations(gl, this.pSolid, ['uVP', 'uCam', 'uFog', 'uFogNear', 'uFogFar']);
-    this.uLine = locations(gl, this.pLine, ['uVP', 'uColor']);
-    this.uDust = locations(gl, this.pDust, ['uVP', 'uCam', 'uTime', 'uRange', 'uSize', 'uColor']);
+    this.uTerrain = this.programLocations(this.pTerrain, ['uVP', 'uCam', 'uAtlas', 'uAmbient', 'uFog', 'uFogNear', 'uFogFar', 'uFxFog', 'uFxGlow']);
+    this.uSky = this.programLocations(this.pSky, ['uForward', 'uRight', 'uUp', 'uAspect', 'uTan', 'uZenith', 'uHorizon', 'uSunDir', 'uSunColor', 'uStars', 'uTime']);
+    this.uSunset = this.programLocations(this.pSunset, ['uForward', 'uRight', 'uUp', 'uAspect', 'uTan', 'uSunDir']);
+    this.uClouds = this.programLocations(this.pClouds, ['uForward', 'uRight', 'uUp', 'uAspect', 'uTan', 'uClouds', 'uTime', 'uTint', 'uOpacity']);
+    this.uGlow = this.programLocations(this.pGlow, ['uVP', 'uCam', 'uSunDir', 'uAspect', 'uSize', 'uColor', 'uIntensity']);
+    this.uSolid = this.programLocations(this.pSolid, ['uVP', 'uCam', 'uFog', 'uFogNear', 'uFogFar']);
+    this.uLine = this.programLocations(this.pLine, ['uVP', 'uColor']);
+    this.uDust = this.programLocations(this.pDust, ['uVP', 'uCam', 'uTime', 'uRange', 'uSize', 'uColor']);
 
     // atlas texture
     const canvas = buildAtlas();
@@ -441,6 +593,12 @@ export class Renderer {
     this.ready = true;
     this.resize();
     return this;
+  }
+
+  /** Uniform locations for a program, or empty when there is no program. */
+  programLocations(p, names) {
+    if (!p) return {};
+    return locations(this.gl, p, names);
   }
 
   resize() {
@@ -734,6 +892,8 @@ export class Renderer {
       sunDir: surfSunDir,
       stars: 1,
       ambient: 0.85,
+      cloudOpacity: 0,
+      sunGlow: 0,
     };
     const caveSky = {
       zenith: [0.012, 0.011, 0.014],
@@ -743,6 +903,8 @@ export class Renderer {
       sunDir: [0, 1, 0],
       stars: 0,
       ambient: 0.2,
+      cloudOpacity: 0,
+      sunGlow: 0,
     };
     const surfaceSky = {
       zenith: surfZ,
@@ -752,6 +914,8 @@ export class Renderer {
       sunDir: surfSunDir,
       stars: 1 - day,
       ambient: 0.28 + 0.72 * day,
+      cloudOpacity: 0.34 + 0.24 * day,
+      sunGlow: 1,
     };
 
     let p = surfaceSky;
@@ -788,7 +952,11 @@ export class Renderer {
     gl.clearColor(pal.fog[0], pal.fog[1], pal.fog[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    this.drawSky(pal, cam, time);
+    // sunset sky replaces the default sky pass; drawn first, no depth write
+    if (fxOn('sky')) this.drawSunsetSky(pal);
+    else this.drawSky(pal, cam, time);
+    if (fxOn('glow')) this.drawSunGlow(pal);
+    if (fxOn('clouds')) this.drawClouds(pal, time);
     this.drawTerrain(world, cam, pal);
 
     // dynamic solid geometry: creatures, caches, bursts
@@ -803,8 +971,129 @@ export class Renderer {
     if (opts.dust !== false) this.drawDust(cam, time, pal, opts.gravityUp);
   }
 
+  drawSunsetSky(pal) {
+    const gl = this.gl;
+    if (!this.pSunset) return;
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(this.pSunset);
+    const u = this.uSunset;
+    gl.uniform3f(u.uForward, this.forward[0], this.forward[1], this.forward[2]);
+    gl.uniform3f(u.uRight, this.right[0], this.right[1], this.right[2]);
+    gl.uniform3f(u.uUp, this.up[0], this.up[1], this.up[2]);
+    gl.uniform1f(u.uAspect, this.aspect);
+    gl.uniform1f(u.uTan, Math.tan((((this.cam && this.cam.fov) || 74) * Math.PI) / 360));
+    gl.uniform3f(u.uSunDir, pal.sunDir[0], pal.sunDir[1], pal.sunDir[2]);
+    gl.bindVertexArray(this.skyVAO);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+  }
+
+  /**
+   * Additive sun billboard: a camera-facing quad along the same sunDir the sky
+   * shader uses, faded out as the sun sets. Drawn before clouds and terrain so
+   * both occlude it; no extra framebuffer or post-processing pass.
+   */
+  drawSunGlow(pal) {
+    const gl = this.gl;
+    if (!this.pGlow || !pal.sunGlow || pal.sunDir[1] < -0.05) return;
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(this.pGlow);
+    const u = this.uGlow;
+    gl.uniformMatrix4fv(u.uVP, false, this.vp);
+    gl.uniform3f(u.uCam, this.cam.x, this.cam.y, this.cam.z);
+    gl.uniform3f(u.uSunDir, pal.sunDir[0], pal.sunDir[1], pal.sunDir[2]);
+    gl.uniform1f(u.uAspect, this.aspect);
+    gl.uniform1f(u.uSize, 0.8);
+    const tint = mix3([1.0, 0.96, 0.88], pal.sun, 0.55);
+    gl.uniform3f(u.uColor, tint[0], tint[1], tint[2]);
+    gl.uniform1f(u.uIntensity, clamp(pal.sunDir[1] * 5 + 0.25, 0, 1) * 0.9);
+    gl.bindVertexArray(this.skyVAO);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+  }
+
+  /**
+   * Loads the baked cloud texture, but only after the core game has finished
+   * loading. Never touches the loading path: before `window.moopix.loaded`
+   * this is a no-op, and the image decode happens off the critical path.
+   */
+  ensureClouds() {
+    if (this.cloudState !== 'idle') return;
+    if (typeof window === 'undefined' || !window.moopix || !window.moopix.loaded) return;
+    this.cloudState = 'loading';
+    const img = new Image();
+    img.onload = () => {
+      const gl = this.gl;
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      this.cloudTex = tex;
+      this.cloudState = 'ready';
+    };
+    img.onerror = () => {
+      this.cloudState = 'failed';
+      console.warn('[fx] clouds: texture failed to load');
+    };
+    img.src = 'assets/clouds.png';
+  }
+
+  drawClouds(pal, time) {
+    this.ensureClouds();
+    const opacity = pal.cloudOpacity || 0;
+    const gl = this.gl;
+    if (!this.cloudTex || !this.pClouds || opacity <= 0) return;
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(this.pClouds);
+    const u = this.uClouds;
+    gl.uniform3f(u.uForward, this.forward[0], this.forward[1], this.forward[2]);
+    gl.uniform3f(u.uRight, this.right[0], this.right[1], this.right[2]);
+    gl.uniform3f(u.uUp, this.up[0], this.up[1], this.up[2]);
+    gl.uniform1f(u.uAspect, this.aspect);
+    gl.uniform1f(u.uTan, Math.tan((((this.cam && this.cam.fov) || 74) * Math.PI) / 360));
+    gl.uniform1f(u.uTime, time);
+    const tint = mix3([0.97, 0.95, 0.92], pal.sun, 0.18);
+    const light = 0.3 + 0.8 * clamp(pal.ambient, 0, 1);
+    gl.uniform3f(u.uTint, tint[0] * light, tint[1] * light, tint[2] * light);
+    gl.uniform1f(u.uOpacity, opacity);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.cloudTex);
+    gl.uniform1i(u.uClouds, 0);
+    gl.bindVertexArray(this.skyVAO);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+  }
+
   drawSky(pal, cam, time) {
     const gl = this.gl;
+    if (!this.pSky) return;
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.disable(gl.CULL_FACE);
@@ -850,6 +1139,7 @@ export class Renderer {
 
   drawTerrain(world, cam, pal) {
     const gl = this.gl;
+    if (!this.pTerrain) return;
     gl.useProgram(this.pTerrain);
     const u = this.uTerrain;
     gl.uniformMatrix4fv(u.uVP, false, this.vp);
@@ -858,6 +1148,8 @@ export class Renderer {
     gl.uniform3f(u.uFog, pal.fog[0], pal.fog[1], pal.fog[2]);
     gl.uniform1f(u.uFogNear, pal.fogNear);
     gl.uniform1f(u.uFogFar, pal.fogFar);
+    gl.uniform1f(u.uFxFog, fxOn('fog') ? 1 : 0);
+    gl.uniform1f(u.uFxGlow, fxOn('glow') ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.atlas);
     gl.uniform1i(u.uAtlas, 0);
@@ -932,6 +1224,7 @@ export class Renderer {
 
   flushSolid(cam, pal) {
     const gl = this.gl;
+    if (!this.pSolid) return;
     gl.useProgram(this.pSolid);
     const u = this.uSolid;
     gl.uniformMatrix4fv(u.uVP, false, this.vp);
@@ -953,6 +1246,7 @@ export class Renderer {
 
   drawOutline(target) {
     const gl = this.gl;
+    if (!this.pLine) return;
     const x = target.x;
     const y = target.y;
     const z = target.z;
@@ -992,6 +1286,7 @@ export class Renderer {
 
   drawDust(cam, time, pal, gravityUp) {
     const gl = this.gl;
+    if (!this.pDust) return;
     gl.useProgram(this.pDust);
     const u = this.uDust;
     gl.uniformMatrix4fv(u.uVP, false, this.vp);

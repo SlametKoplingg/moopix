@@ -8,6 +8,7 @@ import { Hud } from './hud.js';
 import { EnemyManager } from './enemies.js';
 import { Forge } from './forge.js';
 import { sfx } from './audio.js';
+import './fx.js'; // sets window.__fx from ?fx=... and window.__glErrors
 import { B, BLOCKS, ORE_LIST, ORES } from './blocks.js';
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
@@ -197,7 +198,11 @@ export class Game {
     this.time += dt;
 
     if (!this.loaded) {
-      this.loadPhase(dt);
+      // Loading only ever waits on core work. Once core init is done, one
+      // frame is rendered and `loaded` flips immediately; no polish effect
+      // runs before that or can hold it back.
+      if (this.coreReady) this.completeLoad();
+      else this.loadPhase(dt);
       return;
     }
     this.update(dt);
@@ -213,7 +218,29 @@ export class Game {
     this.clock += dt;
     this.dayT = (this.clock / 1440) % 1;
     if (remaining === 0) {
-      this.loaded = true;
+      // Core init (renderer + world + meshes) is finished. completeLoad() runs
+      // on the following frame.
+      this.coreReady = true;
+    }
+  }
+
+  /**
+   * Core init is done: draw one frame, then set `loaded` before touching any
+   * optional polish or UI. The flag is set unconditionally so even a broken
+   * first frame or polish effect cannot leave the game stuck on the loader.
+   */
+  completeLoad() {
+    this.coreReady = false;
+    let firstFrameOk = false;
+    try {
+      this.render();
+      firstFrameOk = true;
+    } catch (err) {
+      console.error('[load] first core frame failed', err);
+    }
+    this.firstFrameOk = firstFrameOk;
+    this.loaded = true;
+    try {
       this.hud.hideLoading();
       this.hud.setGravity(false);
       this.enemies.populate(this.player);
@@ -222,6 +249,8 @@ export class Game {
       this.hud.showLockHint(true);
       this.hud.setHint('Click to capture the mouse  ·  WASD move  ·  click mine  ·  E forge');
       this.stats();
+    } catch (err) {
+      console.error('[load] post-load UI failed', err);
     }
   }
 
